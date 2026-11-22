@@ -310,16 +310,6 @@ export const ChromeTabSidebar: React.FC<ChromeTabSidebarProps> = ({
                       )}
                     </div>
 
-                    {/* Direct Close button */}
-                    {openStories.length > 1 && (
-                      <button
-                        onClick={(e) => onCloseTab(story.id, e)}
-                        className="opacity-0 group-hover:opacity-100 p-1 rounded-md hover:bg-black/10 dark:hover:bg-white/10 transition-opacity"
-                        title="Close Tab"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    )}
                   </div>
                 )}
               </div>

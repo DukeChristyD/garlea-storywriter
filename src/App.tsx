@@ -18,6 +18,8 @@ import {
   X,
   Megaphone,
   Trash2,
+  Save,
+  Check,
 } from 'lucide-react';
 import {
   AppSettings,
@@ -36,7 +38,6 @@ import {
   subscribeToAuth,
 } from './services/firebase';
 import {
-  createStarterStories,
   loadLocalStories,
   loadSettings,
   saveLocalStories,
@@ -103,11 +104,13 @@ export function App() {
   // Inline suggestion linking
   const [activeSuggestionQuote, setActiveSuggestionQuote] = useState<string>('');
   const [activeSuggestionLineIdx, setActiveSuggestionLineIdx] = useState<number | undefined>(undefined);
+  const [activeSuggestionRange, setActiveSuggestionRange] = useState<{ start: number; end: number } | null>(null);
   const [focusedSuggestionId, setFocusedSuggestionId] = useState<string | null>(null);
 
   const [versions, setVersions] = useState<StoryVersion[]>([]);
   const [remoteConflictStory, setRemoteConflictStory] = useState<Story | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  const [cloudSaveStatus, setCloudSaveStatus] = useState<'saved' | 'local' | 'saving' | 'error'>('saved');
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
 
   // Confirmation Modals State
@@ -187,20 +190,20 @@ export function App() {
   // Load initial stories once logged in
   useEffect(() => {
     if (!user) return;
-    let initial = loadLocalStories();
-    if (initial.length === 0) {
-      initial = createStarterStories(user);
-      saveLocalStories(initial);
-    }
+    const initial = loadLocalStories();
     setStories(initial);
     setOpenTabIds(initial.map((s) => s.id));
-    setActiveStoryId(initial[0].id);
-    setActiveChapterId(initial[0].chapters[0]?.id || '');
+    setActiveStoryId(initial[0]?.id || null);
+    setActiveChapterId(initial[0]?.chapters[0]?.id || '');
 
     // Subscribe to real-time Firebase Firestore changes
     const unsubCloud = subscribeToCloudStories((cloudStories) => {
-        if (cloudStories.length === 0) return;
-
+        if (!activeStoryRef.current && cloudStories.length > 0) {
+          const first = cloudStories[0];
+          setActiveStoryId(first.id);
+          setActiveChapterId(first.chapters[0]?.id || '');
+          setOpenTabIds(cloudStories.map((story) => story.id));
+        }
         setStories((prevLocal) => {
           const currentActive = activeStoryRef.current;
           if (currentActive) {
@@ -219,7 +222,7 @@ export function App() {
           prevLocal.forEach((s) => mergedMap.set(s.id, s));
           cloudStories.forEach((remote) => {
             const local = mergedMap.get(remote.id);
-            if (!local || (remote.revision > local.revision && remote.id !== currentActive?.id)) {
+            if (!local || (remote.updatedAt > local.updatedAt && remote.id !== currentActive?.id)) {
               mergedMap.set(remote.id, remote);
             }
           });
@@ -298,14 +301,49 @@ export function App() {
   };
 
   // Story & Chapter Mutations
-  const updateStoryInState = (updater: (s: Story) => Story) => {
+  const updateStoryInState = (updater: (s: Story) => Story, immediateCloudSync = false) => {
     if (!activeStory) return;
+    const changedStory = updater(activeStory);
+    const updatedStory = {
+      ...changedStory,
+      updatedAt: Date.now(),
+      lastEditedBy: { uid: user?.uid || changedStory.lastEditedBy.uid, name: user?.displayName || changedStory.lastEditedBy.name, email: user?.email || changedStory.lastEditedBy.email },
+    };
     setStories((prev) => {
-      const next = prev.map((s) => (s.id === activeStory.id ? updater(s) : s));
+      const next = prev.map((s) => (s.id === activeStory.id ? updatedStory : s));
       saveLocalStories(next);
       return next;
     });
     setHasUnsavedChanges(true);
+    setCloudSaveStatus('local');
+    if (user && immediateCloudSync) {
+      setCloudSaveStatus('saving');
+      void syncStoryToCloud(updatedStory).then(() => {
+        if (activeStoryRef.current?.id === updatedStory.id && activeStoryRef.current.updatedAt === updatedStory.updatedAt) {
+          setCloudSaveStatus('saved');
+          setHasUnsavedChanges(false);
+        } else {
+          setCloudSaveStatus('local');
+        }
+      }).catch((error) => {
+        console.error('Story sync failed:', error);
+        setCloudSaveStatus('error');
+      });
+    }
+  };
+
+  const handleSaveDraft = async () => {
+    if (!activeStory || !user) return;
+    setCloudSaveStatus('saving');
+    try {
+      await syncStoryToCloud(activeStory);
+      setCloudSaveStatus('saved');
+      setHasUnsavedChanges(false);
+      showToast('Draft saved to Firebase. It was not published.');
+    } catch (error) {
+      setCloudSaveStatus('error');
+      showToast(`Draft remains on this device. Firebase save failed: ${error instanceof Error ? error.message : 'network error'}`, 'warning');
+    }
   };
 
   const handleCreateStory = async (title?: string, color?: StoryAccentColor) => {
@@ -359,6 +397,7 @@ The story continues.
         webhookUrl: settings.discordWebhookUrl,
         action: 'uploaded',
         userName: user.displayName,
+        discordUsername: user.discordUsername,
         userEmail: user.email,
         storyTitle: newStory.title,
         chapterTitle: newStory.chapters[0].title,
@@ -409,6 +448,7 @@ The story continues.
         webhookUrl: announceWebhook,
         action: 'broadcast',
         userName: user.displayName || 'Writer',
+        discordUsername: user.discordUsername,
         userEmail: user.email,
         storyTitle: `${activeStory.title} (Suggestions Broadcast)`,
         chapterTitle: `#announcements`,
@@ -467,6 +507,7 @@ The story continues.
       });
 
       await syncStoryToCloud(updatedStory);
+      setCloudSaveStatus('saved');
       const updatedVersions = await createStoryVersionSnapshot(
         updatedStory,
         user,
@@ -506,6 +547,7 @@ The story continues.
           webhookUrl,
           action,
           userName: user.displayName || 'Writer',
+          discordUsername: user.discordUsername,
           userEmail: user.email,
           storyTitle: updatedStory.title,
           chapterTitle: activeChapter?.title || 'No active chapter',
@@ -581,18 +623,18 @@ Continue your story...
 
   // Characters & Suggestions
   const handleAddCharacter = (char: CharacterProfile) => {
-    updateStoryInState((s) => ({ ...s, characters: [char, ...s.characters] }));
+    updateStoryInState((s) => ({ ...s, characters: [char, ...s.characters] }), true);
   };
 
   const handleDeleteCharacter = (id: string) => {
     updateStoryInState((s) => ({
       ...s,
       characters: s.characters.filter((c) => c.id !== id),
-    }));
+    }), true);
   };
 
   const handleAddSuggestion = (sug: StorySuggestion) => {
-    updateStoryInState((s) => ({ ...s, suggestions: [sug, ...s.suggestions] }));
+    updateStoryInState((s) => ({ ...s, suggestions: [sug, ...s.suggestions] }), true);
   };
 
   const handleToggleSuggestion = (id: string) => {
@@ -603,14 +645,14 @@ Continue your story...
           ? { ...sug, status: sug.status === 'open' ? 'resolved' : 'open' }
           : sug
       ),
-    }));
+    }), true);
   };
 
   const handleDeleteSuggestion = (id: string) => {
     updateStoryInState((s) => ({
       ...s,
       suggestions: s.suggestions.filter((sug) => sug.id !== id),
-    }));
+    }), true);
   };
 
   // Open 7-Day Version History
@@ -628,6 +670,8 @@ Continue your story...
       title: version.title,
       synopsis: version.synopsis,
       chapters: JSON.parse(JSON.stringify(version.chapters)),
+      characters: JSON.parse(JSON.stringify(version.characters || activeStory.characters)),
+      suggestions: JSON.parse(JSON.stringify(version.suggestions || [])),
       updatedAt: Date.now(),
       revision: activeStory.revision + 1,
       lastEditedBy: {
@@ -660,6 +704,7 @@ Continue your story...
         webhookUrl: rollbackWebhook,
         action: 'rolled_back',
         userName: user.displayName || 'Writer',
+        discordUsername: user.discordUsername,
         userEmail: user.email,
         storyTitle: rolledStory.title,
         revision: rolledStory.revision,
@@ -873,6 +918,16 @@ Continue your story...
 
             {/* Publish Button with paper airplane icon */}
             {activeStory && (
+              <div className="flex items-center gap-2">
+                <span className={`hidden md:inline text-[11px] ${cloudSaveStatus === 'error' ? 'text-rose-500' : 'text-[#5f6368] dark:text-[#9aa0a6]'}`}>
+                  {cloudSaveStatus === 'saving' ? 'Saving…' : cloudSaveStatus === 'local' ? 'Draft on this device' : cloudSaveStatus === 'error' ? 'Cloud save failed' : <><Check className="inline w-3 h-3 text-emerald-500" /> Saved</>}
+                </span>
+                <button type="button" onClick={handleSaveDraft} disabled={cloudSaveStatus === 'saving'} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-gray-200 dark:border-gray-700 hover:border-violet-400 text-xs font-semibold disabled:opacity-50" title="Save draft to Firebase without publishing">
+                  <Save className="w-3.5 h-3.5" /><span>Save</span>
+                </button>
+              </div>
+            )}
+            {activeStory && (
               <button
                 onClick={() => setPublishModalOpen(true)}
                 disabled={isSaving}
@@ -924,11 +979,12 @@ Continue your story...
                     setCharactersOpen(true);
                     setSuggestionsOpen(false);
                   }}
-                  onOpenSuggestions={(quote, lineIdx) => {
+                  onOpenSuggestions={(quote, lineIdx, startIndex, endIndex) => {
                     if (quote) {
                       setActiveSuggestionQuote(quote);
                     }
                     setActiveSuggestionLineIdx(lineIdx);
+                    setActiveSuggestionRange(Number.isInteger(startIndex) && Number.isInteger(endIndex) ? { start: startIndex!, end: endIndex! } : null);
                     setSuggestionsOpen(true);
                     setCharactersOpen(false);
                   }}
@@ -982,9 +1038,12 @@ Continue your story...
               currentUser={user}
               initialQuote={activeSuggestionQuote}
               initialLineIdx={activeSuggestionLineIdx}
+              initialStartIndex={activeSuggestionRange?.start}
+              initialEndIndex={activeSuggestionRange?.end}
               onClearInitialQuote={() => {
                 setActiveSuggestionQuote('');
                 setActiveSuggestionLineIdx(undefined);
+                setActiveSuggestionRange(null);
               }}
               onAddSuggestion={handleAddSuggestion}
               onToggleStatus={handleToggleSuggestion}

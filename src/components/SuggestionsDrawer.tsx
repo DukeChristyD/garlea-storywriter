@@ -24,6 +24,8 @@ interface SuggestionsDrawerProps {
   currentUser: UserProfile;
   initialQuote?: string;
   initialLineIdx?: number;
+  initialStartIndex?: number;
+  initialEndIndex?: number;
   onClearInitialQuote?: () => void;
   onAddSuggestion: (sug: StorySuggestion) => void;
   onToggleStatus: (id: string) => void;
@@ -43,6 +45,8 @@ export const SuggestionsDrawer: React.FC<SuggestionsDrawerProps> = ({
   currentUser,
   initialQuote = '',
   initialLineIdx,
+  initialStartIndex,
+  initialEndIndex,
   onClearInitialQuote,
   onAddSuggestion,
   onToggleStatus,
@@ -53,6 +57,9 @@ export const SuggestionsDrawer: React.FC<SuggestionsDrawerProps> = ({
   const [text, setText] = useState('');
   const [attachedQuote, setAttachedQuote] = useState(initialQuote);
   const [attachedLineIdx, setAttachedLineIdx] = useState<number | undefined>(initialLineIdx);
+  const [attachedRange, setAttachedRange] = useState<{ start: number; end: number } | undefined>(
+    Number.isInteger(initialStartIndex) && Number.isInteger(initialEndIndex) ? { start: initialStartIndex!, end: initialEndIndex! } : undefined
+  );
   const [targetChapterId, setTargetChapterId] = useState<string>(activeChapterId);
 
   useEffect(() => {
@@ -64,6 +71,10 @@ export const SuggestionsDrawer: React.FC<SuggestionsDrawerProps> = ({
   useEffect(() => {
     setAttachedLineIdx(initialLineIdx);
   }, [initialLineIdx]);
+
+  useEffect(() => {
+    setAttachedRange(Number.isInteger(initialStartIndex) && Number.isInteger(initialEndIndex) ? { start: initialStartIndex!, end: initialEndIndex! } : undefined);
+  }, [initialStartIndex, initialEndIndex]);
 
   useEffect(() => {
     if (activeChapterId) {
@@ -87,12 +98,15 @@ export const SuggestionsDrawer: React.FC<SuggestionsDrawerProps> = ({
       createdAt: Date.now(),
       selectedText: attachedQuote ? attachedQuote.trim() : undefined,
       lineIdx: attachedLineIdx,
+      startIndex: attachedRange?.start,
+      endIndex: attachedRange?.end,
     };
 
     onAddSuggestion(sug);
     setText('');
     setAttachedQuote('');
     setAttachedLineIdx(undefined);
+    setAttachedRange(undefined);
     onClearInitialQuote?.();
   };
 
@@ -178,6 +192,7 @@ export const SuggestionsDrawer: React.FC<SuggestionsDrawerProps> = ({
               type="button"
               onClick={() => {
                 setAttachedQuote('');
+                setAttachedRange(undefined);
                 onClearInitialQuote?.();
               }}
               className="p-0.5 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20 rounded"

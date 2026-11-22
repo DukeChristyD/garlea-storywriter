@@ -36,9 +36,26 @@ interface StoryEditorProps {
   onUpdateStoryMeta: (title: string, synopsis: string) => void;
   onUpdateChapterContent: (content: string) => void;
   onOpenCharacters: () => void;
-  onOpenSuggestions: (quote?: string, lineIdx?: number) => void;
+  onOpenSuggestions: (quote?: string, lineIdx?: number, startIndex?: number, endIndex?: number) => void;
   onFocusSuggestion?: (id: string) => void;
   onToast?: (msg: string, type?: 'success' | 'info' | 'error' | 'warning') => void;
+}
+
+function visibleOffsetToSourceOffset(source: string, targetOffset: number): number {
+  const markerTokens = ['**', '<u>', '</u>', '*'];
+  let sourceOffset = 0;
+  let visibleOffset = 0;
+  while (sourceOffset < source.length && visibleOffset < targetOffset) {
+    const marker = markerTokens.find((token) => source.startsWith(token, sourceOffset));
+    if (marker) sourceOffset += marker.length;
+    else { sourceOffset += 1; visibleOffset += 1; }
+  }
+  while (sourceOffset < source.length) {
+    const marker = markerTokens.find((token) => source.startsWith(token, sourceOffset));
+    if (!marker) break;
+    sourceOffset += marker.length;
+  }
+  return sourceOffset;
 }
 
 export const StoryEditor: React.FC<StoryEditorProps> = ({
@@ -64,6 +81,7 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
   const [selectedText, setSelectedText] = useState<string>('');
   const [selectedLineIdx, setSelectedLineIdx] = useState<number | null>(null);
   const [selectionRange, setSelectionRange] = useState<{ start: number; end: number } | null>(null);
+  const [commentPosition, setCommentPosition] = useState<{ x: number; y: number } | null>(null);
   const [internalViewMode, setInternalViewMode] = useState<'sheet' | 'raw'>('sheet');
   const viewMode = propViewMode ?? internalViewMode;
 
@@ -134,16 +152,24 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
     const textarea = e.currentTarget;
     const start = textarea.selectionStart;
     const end = textarea.selectionEnd;
-    const sel = textarea.value.substring(start, end).trim();
+    const rawSelection = textarea.value.substring(start, end);
+    const leading = rawSelection.length - rawSelection.trimStart().length;
+    const trailing = rawSelection.length - rawSelection.trimEnd().length;
+    const sel = rawSelection.trim();
 
     if (sel.length > 0) {
       setSelectedText(sel);
-      setSelectedLineIdx(null);
-      setSelectionRange({ start, end });
+      setSelectedLineIdx(textarea.value.slice(0, start + leading).split('\n').length - 1);
+      setSelectionRange({ start: start + leading, end: end - trailing });
+      const rect = textarea.getBoundingClientRect();
+      const line = textarea.value.slice(0, start).split('\n').length - 1;
+      const lineHeight = Number.parseFloat(getComputedStyle(textarea).lineHeight) || fontSize * 1.5;
+      setCommentPosition({ x: Math.min(window.innerWidth - 100, rect.left + 18), y: Math.max(8, rect.top + Math.min(line * lineHeight, rect.height - 16) - 42) });
     } else {
       setSelectedText('');
       setSelectedLineIdx(null);
       setSelectionRange(null);
+      setCommentPosition(null);
     }
   };
 
@@ -285,7 +311,28 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
   }, [activeChapter.content]);
 
   // Render formatted inline text with @mentions and suggestion highlights
-  const renderFormattedText = (text: string, currentLineIdx?: number) => {
+  const renderFormattedText = (text: string, currentLineIdx?: number, lineStartOffset = 0, applyAnchoredComments = true): React.ReactNode[] => {
+    if (applyAnchoredComments && currentLineIdx !== undefined) {
+      const lineEndOffset = lineStartOffset + text.length;
+      const anchored = openSuggestions.find((suggestion) =>
+        suggestion.chapterId === activeChapter.id &&
+        suggestion.lineIdx === currentLineIdx &&
+        Number.isInteger(suggestion.startIndex) && Number.isInteger(suggestion.endIndex) &&
+        suggestion.startIndex! >= lineStartOffset && suggestion.endIndex! <= lineEndOffset &&
+        suggestion.endIndex! > suggestion.startIndex!
+      );
+      if (anchored) {
+        const start = anchored.startIndex! - lineStartOffset;
+        const end = anchored.endIndex! - lineStartOffset;
+        return [
+          ...renderFormattedText(text.slice(0, start), currentLineIdx, lineStartOffset, false),
+          <mark key={`anchor-${anchored.id}`} onClick={() => { onFocusSuggestion?.(anchored.id); onOpenSuggestions(); }} className="bg-amber-300/50 dark:bg-amber-500/30 text-amber-950 dark:text-amber-100 rounded px-1 py-0.5 border-b-2 border-amber-500 cursor-pointer font-medium" title={`Comment by ${anchored.authorName}`}>
+            {renderFormattedText(text.slice(start, end), currentLineIdx, lineStartOffset + start, false)}
+          </mark>,
+          ...renderFormattedText(text.slice(end), currentLineIdx, lineStartOffset + end, false),
+        ];
+      }
+    }
     const segments: React.ReactNode[] = [];
 
     // Dynamically match character names or single-word @mentions (never greedy space swallow!)
@@ -332,60 +379,7 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
       segments.push(text.substring(lastIndex));
     }
 
-    // Apply suggestion highlight overlays
-    const finalSegments: React.ReactNode[] = [];
-    segments.forEach((seg, sIdx) => {
-      if (typeof seg !== 'string') {
-        finalSegments.push(seg);
-        return;
-      }
-      let subText = seg;
-      let highlighted = false;
-
-      openSuggestions.forEach((sug) => {
-        if (!sug.selectedText || sug.selectedText.length < 1) return;
-        // Specific Line check: Do not highlight across other lines if lineIdx is specified!
-        if (
-          sug.lineIdx !== undefined &&
-          currentLineIdx !== undefined &&
-          sug.lineIdx !== currentLineIdx
-        ) {
-          return;
-        }
-
-        if (typeof subText === 'string' && subText.includes(sug.selectedText)) {
-          // Highlight single target occurrence on this line
-          const matchIdx = subText.indexOf(sug.selectedText);
-          if (matchIdx !== -1) {
-            const before = subText.substring(0, matchIdx);
-            const matched = subText.substring(matchIdx, matchIdx + sug.selectedText.length);
-            const after = subText.substring(matchIdx + sug.selectedText.length);
-
-            if (before) finalSegments.push(before);
-            finalSegments.push(
-              <mark
-                key={`sug-${sug.id}-${sIdx}`}
-                onClick={() => {
-                  onFocusSuggestion?.(sug.id);
-                  onOpenSuggestions();
-                }}
-                className="bg-amber-300/50 dark:bg-amber-500/30 text-amber-950 dark:text-amber-100 rounded px-1 py-0.5 border-b-2 border-amber-500 cursor-pointer font-medium hover:bg-amber-400/60 transition-colors"
-                title={`Suggestion by ${sug.authorName}`}
-              >
-                {matched}
-              </mark>
-            );
-            subText = after;
-            highlighted = true;
-          }
-        }
-      });
-      if (!highlighted) {
-        finalSegments.push(subText);
-      }
-    });
-
-    return finalSegments.length > 0 ? finalSegments : [text];
+    return segments.length > 0 ? segments : [text];
   };
 
   // Sheet view block interactions
@@ -552,14 +546,30 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
                       handleStartEditingLine(idx, line);
                     }
                   }}
-                  onMouseUp={() => {
-                    const sel = window.getSelection()?.toString().trim();
+                  onMouseUp={(event) => {
+                    const selection = window.getSelection();
+                    const sel = selection?.toString().trim();
                     if (sel && sel.length > 0) {
                       setSelectedText(sel);
                       setSelectedLineIdx(idx);
+                      if (selection?.rangeCount) {
+                        const range = selection.getRangeAt(0);
+                        const prefixRange = document.createRange();
+                        prefixRange.selectNodeContents(event.currentTarget);
+                        prefixRange.setEnd(range.startContainer, range.startOffset);
+                        const visibleStart = prefixRange.toString().length;
+                        const leading = selection.toString().length - selection.toString().trimStart().length;
+                        const rawLineStart = lines.slice(0, idx).reduce((sum, item) => sum + item.length + 1, 0);
+                        const localStart = visibleOffsetToSourceOffset(line, visibleStart + leading);
+                        const localEnd = visibleOffsetToSourceOffset(line, visibleStart + leading + sel.length);
+                        setSelectionRange({ start: rawLineStart + localStart, end: rawLineStart + localEnd });
+                      }
+                      setCommentPosition({ x: Math.min(window.innerWidth - 100, event.clientX), y: Math.max(8, event.clientY - 44) });
                     } else {
                       setSelectedText('');
                       setSelectedLineIdx(null);
+                      setSelectionRange(null);
+                      setCommentPosition(null);
                     }
                   }}
                   className="group/line rounded-lg px-2 py-1 -mx-2 hover:bg-black/[0.03] dark:hover:bg-white/[0.04] transition-colors cursor-text"
@@ -584,7 +594,7 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
                     </div>
                   ) : (
                     <p className="leading-relaxed">
-                      {renderFormattedText(line, idx)}
+                      {renderFormattedText(line, idx, lines.slice(0, idx).reduce((sum, item) => sum + item.length + 1, 0))}
                     </p>
                   )}
                 </div>
@@ -753,16 +763,17 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
         <div className="flex-1 overflow-y-auto pl-16 sm:pl-20 pr-4 sm:pr-8 py-3 sm:py-4">
           <div className="max-w-4xl mx-auto rounded-3xl border shadow-keep transition-all duration-300 p-6 sm:p-8 min-h-full flex flex-col relative bg-white dark:bg-[#202124] border-gray-200/90 dark:border-gray-800">
             {/* Floating Selection Comment Pill when text is highlighted */}
-            {selectedText && (
-              <div className="mb-2 flex items-center justify-end animate-fade-in">
+            {selectedText && commentPosition && (
+              <div className="fixed z-50 animate-fade-in" style={{ left: commentPosition.x, top: commentPosition.y }}>
                 <button
                   type="button"
-                  onClick={() => onOpenSuggestions(selectedText, selectedLineIdx ?? undefined)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-sky-500 hover:bg-sky-600 text-white text-xs font-semibold shadow-md transition-all cursor-pointer"
-                  title="Attach Suggestion to Selected Text"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => { onOpenSuggestions(selectedText, selectedLineIdx ?? undefined, selectionRange?.start, selectionRange?.end); setSelectedText(''); setCommentPosition(null); }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#202124] hover:bg-black text-white text-xs font-semibold shadow-lg transition-all cursor-pointer"
+                  title="Comment on selection"
                 >
-                  <Quote className="w-3.5 h-3.5" />
-                  <span>Comment on Selection ({selectedText.slice(0, 18)}...)</span>
+                  <MessageSquarePlus className="w-3.5 h-3.5" />
+                  <span>Comment</span>
                 </button>
               </div>
             )}

@@ -20,6 +20,7 @@ export interface UserProfile {
   email: string;
   photoURL: string;
   discordUserId?: string;
+  discordUsername?: string;
   discordServerName?: string;
   discordServerId?: string;
 }
@@ -56,6 +57,7 @@ export interface StorySuggestion {
   createdAt: number;
   selectedText?: string;
   lineIdx?: number;
+  // Absolute character offsets in the chapter source, used to anchor this comment exactly.
   startIndex?: number;
   endIndex?: number;
 }
@@ -71,6 +73,7 @@ export interface StoryVersion {
   title: string;
   synopsis: string;
   chapters: Chapter[];
+  characters?: CharacterProfile[];
   nodes?: Record<string, any>;
   suggestions?: StorySuggestion[];
   rawPayload?: Record<string, any>;

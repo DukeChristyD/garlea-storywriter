@@ -8,7 +8,7 @@ import {
   orderBy,
   getDoc,
 } from 'firebase/firestore';
-import { AppSettings, Story, UserProfile } from '../types/story';
+import { AppSettings, Story } from '../types/story';
 import { getEnvFirebaseConfig, getFirebaseInstances } from './firebase';
 
 const STORIES_KEY = 'garlea_stories_v1';
@@ -53,37 +53,6 @@ export function saveSettings(settings: AppSettings): void {
   } catch (e) {
     console.error('Failed to save settings:', e);
   }
-}
-
-export function createStarterStories(user: UserProfile): Story[] {
-  const now = Date.now();
-  return [
-    {
-      id: `story_${now}`,
-      title: 'Untitled Story',
-      synopsis: '',
-      accentColor: 'default',
-      createdAt: now,
-      createdBy: { uid: user.uid, name: user.displayName || 'Writer', email: user.email || '' },
-      updatedAt: now,
-      lastEditedBy: { uid: user.uid, name: user.displayName || 'Writer', email: user.email || '' },
-      revision: 1,
-      chapters: [
-        {
-          id: `chap_${now}`,
-          title: 'Chapter 1',
-          order: 0,
-          updatedAt: now,
-          updatedBy: user.displayName || 'Writer',
-          content: `=== start ===
-Write your story here...
--> END`,
-        },
-      ],
-      characters: [],
-      suggestions: [],
-    },
-  ];
 }
 
 export function loadLocalStories(): Story[] {

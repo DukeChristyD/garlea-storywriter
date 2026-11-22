@@ -1,14 +1,13 @@
 # Garlea — Production Interactive Storywriter Studio
 
-**Garlea** is a collaborative, production-ready interactive fiction and narrative studio inspired by **Inky**, featuring a tactile **Google Keep & Google Tasks** interface, **Chrome/Opera-style vertical story tabs**, **Google-only Firebase Authentication**, **real-time multi-user sync conflict detection**, **Discord Webhook activity alerts**, and **7-day automatic rolling version rollback**.
+**Garlea** is a collaborative interactive fiction and narrative studio inspired by Inky, with Firebase sync, Discord server membership sign-in, webhook alerts, and 7-day story version history.
 
 ---
 
 ## Key Features
 
-1. **Garlea Intro & Google-Only Authentication**:
-   - Animated welcome screen introducing Garlea with exclusive **Sign in with Google** via Firebase Authentication.
-   - Includes a **Local Sandbox Preview** mode if you want to explore before entering your Firebase keys.
+1. **Garlea Intro & Discord Authentication**:
+   - Sign in with Discord and verify membership in the configured server before opening the workspace.
 2. **Chrome / Opera Vertical Story Tabs**:
    - Left vertical tab rail displaying open stories, active indicators, accent dots, and instant one-click switching into the right-hand story canvas.
 3. **Google Keep & Google Tasks UI (Light & Dark Modes)**:
@@ -45,3 +44,7 @@ npm run dev
 # 4. Build for production
 npm run build
 ```
+
+### Local Discord OAuth
+
+Set `VITE_DISCORD_REDIRECT_URI=http://localhost:5173/` in your local `.env` and register that exact URL in the Discord Developer Portal under OAuth2 Redirects. Also register `https://garlea-storywriter.onrender.com/` for production. Set Render's `VITE_DISCORD_REDIRECT_URI` to the production URL and redeploy; Vite embeds environment variables during the build. Keep the trailing slash consistent. Local and production environments use separate redirect values.

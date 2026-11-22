@@ -17,7 +17,7 @@ export function beginDiscordSignIn(): void {
   url.searchParams.set('client_id', clientId);
   url.searchParams.set('redirect_uri', redirectUri);
   url.searchParams.set('response_type', 'token');
-  url.searchParams.set('scope', 'identify guilds');
+  url.searchParams.set('scope', 'identify guilds guilds.members.read');
   url.searchParams.set('state', state);
   window.location.assign(url.toString());
 }
@@ -54,12 +54,16 @@ export async function completeDiscordSignIn(auth: Auth): Promise<UserProfile | n
   const guilds: Array<{ id: string; name: string }> = await guildResponse.json();
   const guild = guilds.find((item) => item.id === guildId);
   if (!guild) throw new Error('You must join the Garlea Discord server before accessing the shared workspace.');
+  const memberResponse = await fetch(`https://discord.com/api/users/@me/guilds/${guildId}/member`, { headers });
+  if (!memberResponse.ok) throw new Error('Could not read your server nickname. Reconnect Discord and approve the requested server-member access.');
+  const member = await memberResponse.json();
 
   const firebaseCredential = await signInAnonymously(auth);
   return {
     uid: firebaseCredential.user.uid,
     discordUserId: discordUser.id,
-    displayName: discordUser.username || 'Discord Writer',
+    displayName: member.nick || discordUser.global_name || discordUser.username || 'Discord Writer',
+    discordUsername: discordUser.username || 'Discord Writer',
     email: '',
     photoURL: discordUser.avatar
       ? `https://cdn.discordapp.com/avatars/${discordUser.id}/${discordUser.avatar}.png`
@@ -73,6 +77,7 @@ export interface DiscordNotificationPayload {
   webhookUrl?: string;
   action: 'uploaded' | 'edited' | 'rolled_back' | 'broadcast';
   userName: string;
+  discordUsername?: string;
   userEmail?: string;
   storyTitle: string;
   chapterTitle?: string;
@@ -146,7 +151,7 @@ export function createDiscordStoryEmbed(payload: DiscordNotificationPayload) {
     embeds: [
       {
         title: `📖 ${payload.storyTitle}`,
-        description: `**${payload.userName}** has ${actionVerb} on **${formattedTime}**.`,
+        description: `**${payload.userName}** (@${payload.discordUsername || payload.userName}) has ${actionVerb} on **${formattedTime}**.`,
         color: colorMap[payload.action] || 0x10b981,
         fields,
         footer: {
@@ -194,6 +199,7 @@ export async function sendGarleaPublishWebhook(
         storyTitle: string;
         chapterTitle: string;
         authorName: string;
+        discordUsername?: string;
         userEmail?: string;
         wordCount?: number;
         revision?: number;
@@ -219,6 +225,7 @@ export async function sendGarleaPublishWebhook(
           webhookUrl: url,
           action: params.action || 'uploaded',
           userName: params.authorName || 'Writer',
+          discordUsername: params.discordUsername,
           userEmail: params.userEmail,
           storyTitle: params.storyTitle,
           chapterTitle: params.chapterTitle,
