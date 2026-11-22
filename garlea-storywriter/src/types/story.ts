@@ -1,0 +1,107 @@
+export type ThemeMode = 'light' | 'dark';
+
+export type StoryAccentColor =
+  | 'default'
+  | 'amber'
+  | 'emerald'
+  | 'sky'
+  | 'violet'
+  | 'rose';
+
+export interface UserProfile {
+  uid: string;
+  displayName: string;
+  email: string;
+  photoURL: string;
+  isDemo?: boolean;
+}
+
+export interface Chapter {
+  id: string;
+  title: string;
+  content: string;
+  order: number;
+  updatedAt: number;
+  updatedBy: string;
+}
+
+export interface CharacterProfile {
+  id: string;
+  name: string;
+  role: string;
+  traits: string[];
+  bio: string;
+  accentColor: StoryAccentColor;
+  createdBy: string;
+  updatedAt: number;
+}
+
+export interface StorySuggestion {
+  id: string;
+  authorName: string;
+  authorPhoto?: string;
+  chapterId?: string;
+  chapterTitle?: string;
+  text: string;
+  status: 'open' | 'resolved';
+  createdAt: number;
+}
+
+export interface StoryVersion {
+  id: string;
+  storyId: string;
+  timestamp: number;
+  authorName: string;
+  authorEmail: string;
+  summary: string;
+  title: string;
+  synopsis: string;
+  chapters: Chapter[];
+}
+
+export interface Story {
+  id: string;
+  title: string;
+  synopsis: string;
+  accentColor: StoryAccentColor;
+  chapters: Chapter[];
+  characters: CharacterProfile[];
+  suggestions: StorySuggestion[];
+  createdAt: number;
+  createdBy: {
+    uid: string;
+    name: string;
+    email: string;
+  };
+  updatedAt: number;
+  lastEditedBy: {
+    uid: string;
+    name: string;
+    email: string;
+  };
+  revision: number;
+}
+
+export interface FirebaseCustomConfig {
+  apiKey: string;
+  authDomain: string;
+  projectId: string;
+  storageBucket: string;
+  messagingSenderId: string;
+  appId: string;
+}
+
+export interface AppSettings {
+  theme: ThemeMode;
+  fontFamily: 'sans' | 'serif' | 'mono';
+  fontSize: number;
+  lineHeight: number;
+  autoSaveSeconds: number;
+  discordWebhookUrl: string;
+  notifyOnUpload: boolean;
+  notifyOnEdit: boolean;
+  customApiEndpoint: string;
+  customApiKey: string;
+  customApiModel: string;
+  firebaseConfig: FirebaseCustomConfig;
+}
