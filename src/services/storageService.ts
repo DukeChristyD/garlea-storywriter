@@ -59,104 +59,29 @@ export function createStarterStories(user: UserProfile): Story[] {
   const now = Date.now();
   return [
     {
-      id: 'story_clockwork_harbor',
-      title: 'The Clockwork Harbor of Aethel',
-      synopsis:
-        'An interactive mystery set in a fog-shrouded port where brass automatons keep the tides.',
-      accentColor: 'amber',
-      createdAt: now - 3600_000 * 5,
-      createdBy: { uid: user.uid, name: user.displayName, email: user.email },
-      updatedAt: now - 3600_000 * 2,
-      lastEditedBy: { uid: user.uid, name: user.displayName, email: user.email },
+      id: `story_${now}`,
+      title: 'Untitled Story',
+      synopsis: '',
+      accentColor: 'default',
+      createdAt: now,
+      createdBy: { uid: user.uid, name: user.displayName || 'Writer', email: user.email || '' },
+      updatedAt: now,
+      lastEditedBy: { uid: user.uid, name: user.displayName || 'Writer', email: user.email || '' },
       revision: 1,
       chapters: [
         {
-          id: 'chap_1',
-          title: 'Chapter 1: Brass & Salt',
+          id: `chap_${now}`,
+          title: 'Chapter 1',
           order: 0,
-          updatedAt: now - 3600_000 * 2,
-          updatedBy: user.displayName,
+          updatedAt: now,
+          updatedBy: user.displayName || 'Writer',
           content: `=== start ===
-The harbor bell struck thirteen times through the silver fog. Inspector Mira adjusted her brass monocle and stared at the motionless clockwork lighthouse.
-
-"Someone stopped the mainspring," she murmured. "And they left the harbor gate unlocked."
-
-* [Inspect the lighthouse doorway] -> lighthouse_door
-* [Question the night watchman on Pier 4] -> watchman_pier
-* [Check the tide ledger in the harbormaster's office] -> tide_ledger
-
-=== lighthouse_door ===
-The heavy oak door hung ajar. Scratch marks—fresh and metallic—scored the threshold. Inside, a single blue lantern flickered beside a dropped pocket watch.
-
-* [Pick up the pocket watch and ascend the spiral stairs] -> start
-* [Return to the pier to alert the watchman] -> watchman_pier
-
-=== watchman_pier ===
-Old Barnaby sat hunched over a tin mug of tea, his mechanical hound whimpering softly at his feet.
-
-"Heard gears grinding just past midnight, Inspector," he whispered. "Heading toward the harbormaster's vault."
-
-* [Head straight to the harbormaster's office] -> tide_ledger
-
-=== tide_ledger ===
-On the mahogany desk lay the Tide Ledger, open to tonight's date. Someone had circled the midnight high tide in crimson ink—and sketched an unfamiliar airship crest in the margin.
-
--> END`,
-        },
-        {
-          id: 'chap_2',
-          title: 'Chapter 2: The Crimson Crest',
-          order: 1,
-          updatedAt: now - 3600_000,
-          updatedBy: user.displayName,
-          content: `=== start ===
-Dawn broke pale gold over the drydocks as Mira traced the crimson crest to the Seventh Foundry.
-
-* [Enter through the smelter vents] -> vents
-* [Knock boldly at the Guildmaster's gate] -> gate
-
-=== vents ===
-Heat radiated from the iron grates. Below, three hooded figures were loading a humming brass sphere onto a skiff.
--> END
-
-=== gate ===
-Two clockwork sentinels crossed their halberds before the iron gate. "State your Guild charter," a resonant voice demanded.
+Write your story here...
 -> END`,
         },
       ],
-      characters: [
-        {
-          id: 'char_mira',
-          name: 'Inspector Mira Vance',
-          role: 'Protagonist • Clockwork Investigator',
-          traits: ['Observant', 'Dry-witted', 'Relentless'],
-          bio: 'Former horologist turned Harbor Inspector. Carries a custom lens capable of seeing residual aether-heat.',
-          accentColor: 'amber',
-          createdBy: user.displayName,
-          updatedAt: now - 3600_000 * 3,
-        },
-        {
-          id: 'char_barnaby',
-          name: 'Watchman Barnaby',
-          role: 'Ally • Pier 4 Keeper',
-          traits: ['Loyal', 'Superstitious', 'Sharp-eared'],
-          bio: 'Has guarded Pier 4 for thirty winters alongside his brass retriever, Cog.',
-          accentColor: 'sky',
-          createdBy: user.displayName,
-          updatedAt: now - 3600_000 * 2,
-        },
-      ],
-      suggestions: [
-        {
-          id: 'sug_1',
-          authorName: 'Co-Writer (Alex)',
-          chapterId: 'chap_1',
-          chapterTitle: 'Chapter 1: Brass & Salt',
-          text: 'Add a clue on the pocket watch engraving so the player can unlock a secret dialogue option in Chapter 2!',
-          status: 'open',
-          createdAt: now - 1800_000,
-        },
-      ],
+      characters: [],
+      suggestions: [],
     },
   ];
 }
@@ -164,7 +89,16 @@ Two clockwork sentinels crossed their halberds before the iron gate. "State your
 export function loadLocalStories(): Story[] {
   try {
     const raw = localStorage.getItem(STORIES_KEY);
-    return raw ? JSON.parse(raw) : [];
+    if (!raw) return [];
+    const parsed: Story[] = JSON.parse(raw);
+    // Filter out any legacy dummy/placeholder stories
+    return parsed.filter(
+      (s) =>
+        s.id !== 'story_clockwork_harbor' &&
+        s.id !== 'story_cyberpunk_neon' &&
+        !s.title?.includes('Clockwork Harbor') &&
+        !s.title?.includes('Neon Protocol')
+    );
   } catch {
     return [];
   }

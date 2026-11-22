@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   X,
   MessageSquarePlus,
@@ -6,36 +6,61 @@ import {
   Circle,
   Trash2,
   Send,
+  Quote,
+  PanelRightClose,
+  PanelRightOpen,
+  Megaphone,
 } from 'lucide-react';
 import { Chapter, StorySuggestion, UserProfile } from '../types/story';
 
 interface SuggestionsDrawerProps {
   isOpen: boolean;
   onClose: () => void;
+  onOpen: () => void;
   suggestions: StorySuggestion[];
   chapters: Chapter[];
   activeChapterId: string;
   currentUser: UserProfile;
+  initialQuote?: string;
+  onClearInitialQuote?: () => void;
   onAddSuggestion: (sug: StorySuggestion) => void;
   onToggleStatus: (id: string) => void;
   onDeleteSuggestion: (id: string) => void;
+  focusedId?: string | null;
+  onAnnounceSuggestions?: () => void;
 }
 
 export const SuggestionsDrawer: React.FC<SuggestionsDrawerProps> = ({
   isOpen,
   onClose,
+  onOpen,
   suggestions,
   chapters,
   activeChapterId,
   currentUser,
+  initialQuote = '',
+  onClearInitialQuote,
   onAddSuggestion,
   onToggleStatus,
   onDeleteSuggestion,
+  focusedId,
+  onAnnounceSuggestions,
 }) => {
   const [text, setText] = useState('');
+  const [attachedQuote, setAttachedQuote] = useState(initialQuote);
   const [targetChapterId, setTargetChapterId] = useState<string>(activeChapterId);
 
-  if (!isOpen) return null;
+  useEffect(() => {
+    if (initialQuote) {
+      setAttachedQuote(initialQuote);
+    }
+  }, [initialQuote]);
+
+  useEffect(() => {
+    if (activeChapterId) {
+      setTargetChapterId(activeChapterId);
+    }
+  }, [activeChapterId]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -51,25 +76,46 @@ export const SuggestionsDrawer: React.FC<SuggestionsDrawerProps> = ({
       text: text.trim(),
       status: 'open',
       createdAt: Date.now(),
+      selectedText: attachedQuote ? attachedQuote.trim() : undefined,
     };
 
     onAddSuggestion(sug);
     setText('');
+    setAttachedQuote('');
+    onClearInitialQuote?.();
   };
 
   const openList = suggestions.filter((s) => s.status === 'open');
   const resolvedList = suggestions.filter((s) => s.status === 'resolved');
 
+  // When collapsed: render sleek slim edge toggle on the right (below Characters) — calls onOpen to expand
+  if (!isOpen) {
+    return (
+      <div className="absolute right-0 top-[58%] -translate-y-1/2 z-30">
+        <button
+          onClick={onOpen}
+          className="flex items-center gap-1.5 py-3 px-1.5 rounded-l-2xl bg-white dark:bg-[#202124] border-l border-t border-b border-gray-200 dark:border-gray-700 shadow-keep text-xs font-semibold text-[#5f6368] dark:text-[#9aa0a6] hover:text-sky-500 hover:bg-sky-50 dark:hover:bg-sky-500/10 transition-all select-none cursor-pointer"
+          title="Expand Suggestions Panel"
+        >
+          <MessageSquarePlus className="w-4 h-4 text-sky-500" />
+          <span className="[writing-mode:vertical-rl] rotate-180 text-[11px] font-bold tracking-wide">
+            Suggestions ({openList.length})
+          </span>
+        </button>
+      </div>
+    );
+  }
+
   return (
-    <div className="w-80 sm:w-96 h-full border-l border-gray-200 dark:border-gray-800 bg-white dark:bg-[#202124] flex flex-col shadow-xl animate-slide-in-right z-20">
-      {/* Google Tasks Style Header */}
-      <div className="px-5 py-4 border-b border-gray-200/80 dark:border-gray-800 flex items-center justify-between">
+    <div className="w-80 sm:w-96 h-full border-l border-gray-200 dark:border-gray-800 bg-white dark:bg-[#202124] flex flex-col shadow-xl animate-slide-in-right z-30 flex-shrink-0">
+      {/* Header with Collapsible Toggle */}
+      <div className="px-5 py-3.5 border-b border-gray-200/80 dark:border-gray-800 flex items-center justify-between">
         <div className="flex items-center gap-2.5">
           <div className="p-2 rounded-xl bg-sky-500/15 text-sky-500">
             <MessageSquarePlus className="w-4 h-4" />
           </div>
           <div>
-            <h3 className="font-bold text-sm">Reader & Team Suggestions</h3>
+            <h3 className="font-bold text-sm">Suggestions & Feedback</h3>
             <p className="text-[11px] text-[#5f6368] dark:text-[#9aa0a6]">
               {openList.length} open • {resolvedList.length} resolved
             </p>
@@ -77,13 +123,14 @@ export const SuggestionsDrawer: React.FC<SuggestionsDrawerProps> = ({
         </div>
         <button
           onClick={onClose}
-          className="p-1.5 rounded-full hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
+          className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 text-[#5f6368] dark:text-[#9aa0a6] transition-colors"
+          title="Collapse Panel"
         >
-          <X className="w-4 h-4" />
+          <PanelRightClose className="w-4 h-4" />
         </button>
       </div>
 
-      {/* Add Suggestion Form */}
+      {/* Add Suggestion Form with Notion-style Quote Attachment */}
       <form
         onSubmit={handleSubmit}
         className="p-4 border-b border-gray-200/80 dark:border-gray-800 bg-[#f8f9fa] dark:bg-[#17181b] space-y-2.5"
@@ -106,9 +153,32 @@ export const SuggestionsDrawer: React.FC<SuggestionsDrawerProps> = ({
           </select>
         </div>
 
+        {/* Attached Selected Text Quote Box */}
+        {attachedQuote && (
+          <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-start justify-between gap-2 animate-fade-in">
+            <div className="flex items-start gap-1.5 min-w-0">
+              <Quote className="w-3.5 h-3.5 text-amber-500 flex-shrink-0 mt-0.5" />
+              <p className="text-xs text-amber-900 dark:text-amber-200 italic font-serif line-clamp-2">
+                &ldquo;{attachedQuote}&rdquo;
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setAttachedQuote('');
+                onClearInitialQuote?.();
+              }}
+              className="p-0.5 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20 rounded"
+              title="Detach quote"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
         <textarea
           rows={2}
-          placeholder="Suggest a plot twist, dialogue tweak, or branch choice..."
+          placeholder="Suggest a twist, line edit, or choice branch..."
           value={text}
           onChange={(e) => setText(e.target.value)}
           className="w-full px-3 py-2 text-xs rounded-xl bg-white dark:bg-[#202124] border border-gray-200 dark:border-gray-700 focus:outline-none focus:border-sky-500 resize-none"
@@ -123,58 +193,82 @@ export const SuggestionsDrawer: React.FC<SuggestionsDrawerProps> = ({
         </button>
       </form>
 
-      {/* Google Tasks-like Checkable Suggestion Feed */}
+      {/* Suggestion Feed */}
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
         {suggestions.length === 0 ? (
           <p className="text-center text-xs text-[#5f6368] dark:text-[#9aa0a6] py-8">
-            No suggestions yet. Collaborators can leave actionable notes here.
+            No suggestions yet. Highlight text in the editor to leave a pinned note or comment here.
           </p>
         ) : (
           <>
-            <div className="space-y-2">
-              {openList.map((sug) => (
-                <div
-                  key={sug.id}
-                  className="p-3 rounded-2xl bg-white dark:bg-[#28292d] border border-gray-200/80 dark:border-gray-700/80 shadow-sm flex items-start gap-2.5 group transition-all"
-                >
-                  <button
-                    onClick={() => onToggleStatus(sug.id)}
-                    className="mt-0.5 text-sky-500 hover:scale-110 transition-transform flex-shrink-0"
-                    title="Mark as Resolved"
+            <div className="space-y-2.5">
+              {openList.map((sug) => {
+                const isFocused = focusedId === sug.id;
+                return (
+                  <div
+                    key={sug.id}
+                    className={`p-3 rounded-2xl border transition-all duration-200 group ${
+                      isFocused
+                        ? 'bg-amber-50/80 dark:bg-amber-500/15 border-amber-400 dark:border-amber-500 ring-2 ring-amber-400/30'
+                        : 'bg-white dark:bg-[#28292d] border-gray-200/80 dark:border-gray-700/80 shadow-sm hover:border-gray-300'
+                    }`}
                   >
-                    <Circle className="w-4 h-4" />
-                  </button>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="text-[11px] font-bold truncate">{sug.authorName}</span>
-                      <span className="text-[10px] text-[#5f6368] dark:text-[#9aa0a6]">
-                        {new Date(sug.createdAt).toLocaleTimeString([], {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
-                      </span>
+                    <div className="flex items-start gap-2.5">
+                      <button
+                        onClick={() => onToggleStatus(sug.id)}
+                        className="mt-0.5 text-sky-500 hover:scale-110 transition-transform flex-shrink-0"
+                        title="Mark as Resolved"
+                      >
+                        <Circle className="w-4 h-4" />
+                      </button>
+
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-[11px] font-bold truncate">{sug.authorName}</span>
+                          <span className="text-[10px] text-[#5f6368] dark:text-[#9aa0a6]">
+                            {new Date(sug.createdAt).toLocaleTimeString([], {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </span>
+                        </div>
+
+                        {/* Quoted text span if attached */}
+                        {sug.selectedText && (
+                          <div className="mt-1.5 px-2 py-1 rounded bg-amber-500/10 border-l-2 border-amber-500 text-amber-900 dark:text-amber-200 text-[11px] italic font-serif truncate">
+                            &ldquo;{sug.selectedText}&rdquo;
+                          </div>
+                        )}
+
+                        <p className="mt-1.5 text-xs leading-relaxed text-[#202124] dark:text-[#e8eaed]">
+                          {sug.text}
+                        </p>
+
+                        {sug.chapterTitle && (
+                          <div className="mt-2 flex items-center gap-1 text-[10px] text-[#5f6368] dark:text-[#9aa0a6]">
+                            <span>in</span>
+                            <span className="font-semibold">{sug.chapterTitle}</span>
+                          </div>
+                        )}
+                      </div>
+
+                      <button
+                        onClick={() => onDeleteSuggestion(sug.id)}
+                        className="opacity-0 group-hover:opacity-100 p-1 text-rose-500 hover:bg-rose-500/10 rounded transition-opacity"
+                        title="Delete Suggestion"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
                     </div>
-                    {sug.chapterTitle && (
-                      <span className="inline-block mt-0.5 text-[10px] px-1.5 py-0.2 rounded bg-sky-500/10 text-sky-600 dark:text-sky-300 font-medium">
-                        {sug.chapterTitle}
-                      </span>
-                    )}
-                    <p className="mt-1 text-xs leading-relaxed">{sug.text}</p>
                   </div>
-                  <button
-                    onClick={() => onDeleteSuggestion(sug.id)}
-                    className="opacity-0 group-hover:opacity-100 p-1 text-rose-500 hover:bg-rose-500/10 rounded transition-opacity"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ))}
+                );
+              })}
             </div>
 
             {resolvedList.length > 0 && (
               <div className="pt-2 border-t border-gray-200/70 dark:border-gray-800 space-y-2">
                 <p className="text-[11px] font-semibold text-[#5f6368] dark:text-[#9aa0a6]">
-                  Completed ({resolvedList.length})
+                  Resolved ({resolvedList.length})
                 </p>
                 {resolvedList.map((sug) => (
                   <div
@@ -189,6 +283,11 @@ export const SuggestionsDrawer: React.FC<SuggestionsDrawerProps> = ({
                       <CheckCircle2 className="w-4 h-4" />
                     </button>
                     <div className="flex-1 min-w-0">
+                      {sug.selectedText && (
+                        <p className="text-[10px] italic text-[#5f6368] dark:text-[#9aa0a6] truncate mb-0.5">
+                          &ldquo;{sug.selectedText}&rdquo;
+                        </p>
+                      )}
                       <p className="text-xs line-through text-[#5f6368] dark:text-[#9aa0a6]">
                         {sug.text}
                       </p>
@@ -196,9 +295,9 @@ export const SuggestionsDrawer: React.FC<SuggestionsDrawerProps> = ({
                     </div>
                     <button
                       onClick={() => onDeleteSuggestion(sug.id)}
-                      className="opacity-0 group-hover:opacity-100 p-1 text-rose-500"
+                      className="opacity-0 group-hover:opacity-100 p-1 text-rose-500 hover:bg-rose-500/10 rounded transition-opacity"
                     >
-                      <Trash2 className="w-3 h-3" />
+                      <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   </div>
                 ))}
@@ -206,6 +305,28 @@ export const SuggestionsDrawer: React.FC<SuggestionsDrawerProps> = ({
             )}
           </>
         )}
+      </div>
+
+      {/* Bottom Footer with Announce Suggestion button at bottom-left */}
+      <div className="p-3 border-t border-gray-200/80 dark:border-gray-800 bg-[#f8f9fa] dark:bg-[#17181b] flex items-center justify-between">
+        <button
+          type="button"
+          onClick={() => {
+            if (onAnnounceSuggestions) {
+              onAnnounceSuggestions();
+            } else {
+              alert(`Announcing ${openList.length} suggestions to Discord/collaborators...`);
+            }
+          }}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 text-xs font-semibold border border-amber-500/25 transition-colors shadow-sm"
+          title="Announce open suggestions to Discord or collaborators"
+        >
+          <Megaphone className="w-3.5 h-3.5 text-amber-500" />
+          <span>Announce Suggestions</span>
+        </button>
+        <span className="text-[10px] text-[#5f6368] dark:text-[#9aa0a6]">
+          {openList.length} open
+        </span>
       </div>
     </div>
   );

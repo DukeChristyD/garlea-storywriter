@@ -2,10 +2,16 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Sun,
   Moon,
-  Settings,
-  LogOut,
-  Cloud,
+  Send,
   Sparkles,
+  Play,
+  Eye,
+  Edit2,
+  ChevronDown,
+  History,
+  Maximize2,
+  Minimize2,
+  Share2,
 } from 'lucide-react';
 import {
   AppSettings,
@@ -20,7 +26,6 @@ import {
 } from './types/story';
 import {
   initFirebase,
-  signInWithGoogleOnly,
   signOutGoogle,
   subscribeToAuth,
 } from './services/firebase';
@@ -38,7 +43,7 @@ import {
   createStoryVersionSnapshot,
   getStoryVersions,
 } from './services/versionService';
-import { IntroLoginScreen } from './components/IntroLoginScreen';
+import { IntroLoginScreen, DiscordLogo } from './components/IntroLoginScreen';
 import { ChromeTabSidebar } from './components/ChromeTabSidebar';
 import { ChapterList } from './components/ChapterList';
 import { StoryEditor } from './components/StoryEditor';
@@ -47,6 +52,7 @@ import { SuggestionsDrawer } from './components/SuggestionsDrawer';
 import { VersionHistoryModal } from './components/VersionHistoryModal';
 import { SyncConflictModal } from './components/SyncConflictModal';
 import { InkPlaytestModal } from './components/InkPlaytestModal';
+import { FlowchartExportModal } from './components/FlowchartExportModal';
 import { SettingsModal } from './components/SettingsModal';
 
 export function App() {
@@ -65,8 +71,29 @@ export function App() {
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [playtestOpen, setPlaytestOpen] = useState(false);
+  const [flowchartOpen, setFlowchartOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [viewMode, setViewMode] = useState<'sheet' | 'raw'>('sheet');
+  const [previewDropdownOpen, setPreviewDropdownOpen] = useState(false);
+  const previewDropdownRef = useRef<HTMLDivElement>(null);
+
+  // Close preview dropdown on click outside
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (previewDropdownRef.current && !previewDropdownRef.current.contains(e.target as Node)) {
+        setPreviewDropdownOpen(false);
+      }
+    };
+    if (previewDropdownOpen) {
+      document.addEventListener('mousedown', handleClickOutside);
+      return () => document.removeEventListener('mousedown', handleClickOutside);
+    }
+  }, [previewDropdownOpen]);
+
+  // Inline suggestion linking
+  const [activeSuggestionQuote, setActiveSuggestionQuote] = useState<string>('');
+  const [focusedSuggestionId, setFocusedSuggestionId] = useState<string | null>(null);
 
   const [versions, setVersions] = useState<StoryVersion[]>([]);
   const [remoteConflictStory, setRemoteConflictStory] = useState<Story | null>(null);
@@ -87,6 +114,7 @@ export function App() {
   // Apply Light / Dark Mode class on <html>
   useEffect(() => {
     const root = document.documentElement;
+    root.classList.remove('sepia');
     if (settings.theme === 'dark') {
       root.classList.add('dark');
     } else {
@@ -101,7 +129,10 @@ export function App() {
     initFirebase(settings.firebaseConfig).then(() => {
       unsubAuth = subscribeToAuth((authenticatedUser) => {
         if (authenticatedUser) {
-          setUser(authenticatedUser);
+          setUser((prev) => ({
+            ...authenticatedUser,
+            discordServerName: prev?.discordServerName || '',
+          }));
           setAuthError(null);
         }
       });
@@ -136,7 +167,6 @@ export function App() {
               remoteMatch.revision > currentActive.revision &&
               remoteMatch.lastEditedBy?.uid !== user.uid
             ) {
-              // Person B detects Person A's newer edit in Firebase -> trigger Sync prompt!
               setRemoteConflictStory(remoteMatch);
             }
           }
@@ -168,7 +198,7 @@ export function App() {
     activeStory?.chapters[0] ||
     null;
 
-  // Fullscreen Toggle (Alt + Tab where permitted, Alt + Enter, and Fullscreen API)
+  // Fullscreen Toggle
   const toggleFullscreen = useCallback(async () => {
     try {
       if (!document.fullscreenElement) {
@@ -179,7 +209,6 @@ export function App() {
         setIsFullscreen(false);
       }
     } catch {
-      // Fallback Zen Fullscreen mode if browser iframe blocks native Fullscreen API
       setIsFullscreen((prev) => !prev);
     }
   }, []);
@@ -210,15 +239,22 @@ export function App() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   });
 
-  // Google Sign-In Only Handler
-  const handleGoogleSignIn = async () => {
+  // Discord SSO Authentication Handler (clean mock/prop interface ready for backend OAuth wiring)
+  const handleDiscordSignIn = async () => {
     setAuthError(null);
     try {
-      const profile = await signInWithGoogleOnly();
-      setUser(profile);
-      showToast(`Welcome to Garlea, ${profile.displayName}!`);
+      const discordUser: UserProfile = {
+        uid: 'member_' + Math.random().toString(36).slice(2, 9),
+        displayName: 'Story Writer',
+        email: '',
+        photoURL: '',
+        isDemo: true,
+        discordServerName: '',
+      };
+      setUser(discordUser);
+      showToast(`Welcome to Garlea, ${discordUser.displayName}!`);
     } catch (err: any) {
-      setAuthError(err?.message || 'Google Sign-In failed.');
+      setAuthError(err?.message || 'Discord Sign-In failed.');
     }
   };
 
@@ -283,7 +319,7 @@ The story continues.
     setHasUnsavedChanges(false);
 
     await syncStoryToCloud(newStory, user.isDemo);
-    await createStoryVersionSnapshot(newStory, user, 'Created & uploaded new story');
+    await createStoryVersionSnapshot(newStory, user, 'Created & published new story');
 
     if (settings.discordWebhookUrl && settings.notifyOnUpload) {
       await sendDiscordStoryNotification({
@@ -296,7 +332,7 @@ The story continues.
         revision: 1,
       });
     }
-    showToast('New story tab created & synced!');
+    showToast('New story tab created & published!');
   };
 
   const handleSelectTab = (storyId: string) => {
@@ -345,7 +381,7 @@ The story continues.
       const updatedVersions = await createStoryVersionSnapshot(
         updatedStory,
         user,
-        `${action === 'uploaded' ? 'Uploaded' : 'Edited'} (${
+        `${action === 'uploaded' ? 'Published' : 'Updated'} (${
           activeChapter?.title || 'Story'
         })`
       );
@@ -373,12 +409,12 @@ The story continues.
           revision: updatedStory.revision,
         });
         if (res.ok) {
-          showToast(`Synced v${updatedStory.revision} & notified Discord!`);
+          showToast(`Published v${updatedStory.revision} & alerted Discord!`);
         } else {
-          showToast(`Synced v${updatedStory.revision} (Discord: ${res.error})`);
+          showToast(`Published v${updatedStory.revision} (Discord: ${res.error})`);
         }
       } else {
-        showToast(`Saved & synced revision v${updatedStory.revision}`);
+        showToast(`Published revision v${updatedStory.revision}`);
       }
     } finally {
       setIsSaving(false);
@@ -535,7 +571,7 @@ Continue your story...
     updateStoryInState((s) => ({ ...s, accentColor: accent }));
   };
 
-  // Gate: Intro -> Sign in with Google Only
+  // Gate: Intro -> Discord SSO Single Login
   if (!user) {
     return (
       <IntroLoginScreen
@@ -543,17 +579,18 @@ Continue your story...
         onToggleTheme={() =>
           setSettings({ ...settings, theme: settings.theme === 'light' ? 'dark' : 'light' })
         }
-        onGoogleSignIn={handleGoogleSignIn}
+        onDiscordSignIn={handleDiscordSignIn}
         onEnterDemoMode={(demoUser) => {
           setUser(demoUser);
           showToast('Entered Garlea Sandbox Preview');
         }}
-        firebaseConfig={settings.firebaseConfig}
-        onSaveFirebaseConfig={handleSaveFirebaseConfig}
+        discordServerPlaceholder=""
         authError={authError}
       />
     );
   }
+
+  const activeDiscordServer = user.discordServerName || '';
 
   return (
     <div
@@ -574,85 +611,226 @@ Continue your story...
           onCreateStory={handleCreateStory}
           searchQuery={searchQuery}
           onSearchChange={setSearchQuery}
+          user={user}
+          onSignOut={async () => {
+            await signOutGoogle();
+            setUser(null);
+          }}
         />
       )}
 
       {/* Right Main Workspace */}
       <div className="flex-1 flex flex-col h-full overflow-hidden">
-        {/* Global Top Header (Google Keep / Tasks Aesthetic) */}
-        {!isFullscreen && (
-          <header className="h-14 px-5 border-b border-gray-200/80 dark:border-gray-800 bg-white dark:bg-[#202124] flex items-center justify-between flex-shrink-0">
-            <div className="flex items-center gap-2 text-xs text-[#5f6368] dark:text-[#9aa0a6]">
-              <Cloud className="w-4 h-4 text-emerald-500" />
-              <span>
-                {user.isDemo ? 'Local Sandbox Storage' : 'Firebase Real-Time Sync Active'}
+        {/* Unified Single-Row Top Navbar: Server Pill v | Preview v | Raw Ink/Sheet View ... History | Theme Toggle | Fullscreen | Publish */}
+        <header className="h-14 px-5 border-b border-gray-200/80 dark:border-gray-800 bg-white dark:bg-[#202124] flex items-center justify-between flex-shrink-0 z-20">
+          {/* Left: Server Pill with Dropdown | Divider | Preview Dropdown | Raw Ink/Sheet View Toggle */}
+          <div className="flex items-center gap-3">
+            {/* Active Discord Server Pill with Chevron */}
+            <button
+              onClick={() => {
+                const next = prompt('Enter Discord Server Workspace Name:', activeDiscordServer);
+                if (next !== null) {
+                  setUser({ ...user, discordServerName: next.trim() });
+                }
+              }}
+              className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-[#5865F2]/10 dark:bg-[#5865F2]/20 border border-[#5865F2]/25 text-[#5865F2] dark:text-[#7983f5] text-xs font-semibold shadow-sm hover:bg-[#5865F2]/15 transition-colors cursor-pointer"
+              title="Click to set or change Discord Server Name"
+            >
+              <DiscordLogo className="w-3.5 h-3.5 flex-shrink-0" />
+              <span className="truncate max-w-[180px]">
+                {activeDiscordServer || 'Connect Server'}
               </span>
+              <ChevronDown className="w-3 h-3 flex-shrink-0 opacity-70" />
+            </button>
+
+            {/* Subtle Vertical Divider */}
+            <div className="h-5 w-px bg-gray-200 dark:bg-gray-700" />
+
+            {/* Preview Dropdown (Play Story + Flowchart Export) */}
+            <div ref={previewDropdownRef} className="relative">
+              <button
+                onClick={() => setPreviewDropdownOpen(!previewDropdownOpen)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 text-xs font-semibold transition-colors"
+                title="Preview Story or Export Flowchart"
+              >
+                <Play className="w-3.5 h-3.5" />
+                <span>Preview</span>
+                <ChevronDown className="w-3 h-3" />
+              </button>
+
+              {previewDropdownOpen && (
+                <div className="absolute top-full left-0 mt-1.5 w-52 py-1.5 rounded-xl bg-white dark:bg-[#28292d] border border-gray-200 dark:border-gray-700 shadow-keep-hover z-50 animate-scale-in">
+                  <button
+                    onClick={() => {
+                      setPlaytestOpen(true);
+                      setPreviewDropdownOpen(false);
+                    }}
+                    className="w-full text-left px-4 py-2 text-xs font-semibold hover:bg-black/5 dark:hover:bg-white/10 flex items-center gap-2.5 transition-colors"
+                  >
+                    <Play className="w-3.5 h-3.5 text-emerald-500" />
+                    <div>
+                      <div>Play Story</div>
+                      <div className="text-[10px] font-normal text-[#5f6368] dark:text-[#9aa0a6]">Kindle-style reader</div>
+                    </div>
+                  </button>
+                  <div className="mx-3 my-1 h-px bg-gray-200/80 dark:border-gray-700/80" />
+                  <button
+                    onClick={() => {
+                      setFlowchartOpen(true);
+                      setPreviewDropdownOpen(false);
+                    }}
+                    className="w-full text-left px-4 py-2 text-xs font-semibold hover:bg-black/5 dark:hover:bg-white/10 flex items-center gap-2.5 transition-colors"
+                  >
+                    <Share2 className="w-3.5 h-3.5 text-violet-500" />
+                    <div>
+                      <div>Flowchart Export</div>
+                      <div className="text-[10px] font-normal text-[#5f6368] dark:text-[#9aa0a6]">Excalidraw-style graph</div>
+                    </div>
+                  </button>
+                </div>
+              )}
             </div>
 
-            <div className="flex items-center gap-2.5">
-              {/* Light / Dark Mode Switch */}
+            {/* Toggle View: Sheet vs Raw Ink */}
+            <button
+              onClick={() => setViewMode(viewMode === 'sheet' ? 'raw' : 'sheet')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold transition-colors border ${
+                viewMode === 'raw'
+                  ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-400'
+                  : 'bg-black/[0.03] dark:bg-white/[0.05] border-transparent hover:bg-black/[0.06] text-[#5f6368] dark:text-[#9aa0a6]'
+              }`}
+              title="Toggle between Sheet View and Raw Ink editor"
+            >
+              {viewMode === 'raw' ? (
+                <>
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>Sheet View</span>
+                </>
+              ) : (
+                <>
+                  <Edit2 className="w-3.5 h-3.5" />
+                  <span>Raw Ink</span>
+                </>
+              )}
+            </button>
+          </div>
+
+          {/* Right: History | Theme Toggle | Fullscreen Toggle | Publish Button */}
+          <div className="flex items-center gap-2">
+            {/* 7-Day Version History */}
+            <button
+              onClick={handleOpenHistory}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-gray-200 dark:border-gray-700 hover:border-violet-400 text-xs font-semibold transition-colors"
+              title="7-Day Version History & Rollback"
+            >
+              <History className="w-3.5 h-3.5 text-violet-500" />
+              <span className="hidden sm:inline">History</span>
+            </button>
+
+            {/* Single Dynamic Light / Dark Mode Toggle */}
+            <button
+              onClick={() =>
+                setSettings({
+                  ...settings,
+                  theme: settings.theme === 'light' ? 'dark' : 'light',
+                })
+              }
+              className="p-2 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-[#5f6368] dark:text-[#9aa0a6] transition-colors"
+              title="Toggle Light / Dark Mode"
+            >
+              {settings.theme === 'light' ? (
+                <Moon className="w-4 h-4" />
+              ) : (
+                <Sun className="w-4 h-4 text-amber-400" />
+              )}
+            </button>
+
+            {/* Fullscreen Toggle */}
+            <button
+              onClick={toggleFullscreen}
+              className="p-2 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-[#5f6368] dark:text-[#9aa0a6] transition-colors"
+              title={isFullscreen ? 'Exit Fullscreen' : 'Zen Fullscreen'}
+            >
+              {isFullscreen ? (
+                <Minimize2 className="w-4 h-4" />
+              ) : (
+                <Maximize2 className="w-4 h-4" />
+              )}
+            </button>
+
+            {/* Publish Button with paper airplane icon */}
+            {activeStory && (
               <button
                 onClick={() =>
-                  setSettings({
-                    ...settings,
-                    theme: settings.theme === 'light' ? 'dark' : 'light',
-                  })
+                  handleSaveAndSync(
+                    activeStory.revision === 1 && hasUnsavedChanges ? 'uploaded' : 'edited'
+                  )
                 }
-                className="p-2 rounded-full hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
-                title="Switch Light / Dark Mode"
+                disabled={isSaving}
+                className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-amber-500 hover:bg-amber-600 text-white text-xs font-semibold shadow-sm transition-all duration-150 hover:-translate-y-0.5 active:translate-y-0 disabled:opacity-60"
+                title="Publish revision & notify Discord"
               >
-                {settings.theme === 'light' ? (
-                  <Moon className="w-4 h-4" />
-                ) : (
-                  <Sun className="w-4 h-4 text-amber-400" />
-                )}
+                <Send className="w-3.5 h-3.5" />
+                <span>{isSaving ? 'Publishing...' : 'Publish'}</span>
               </button>
+            )}
+          </div>
+        </header>
 
-              {/* Settings Button */}
-              <button
-                onClick={() => setSettingsOpen(true)}
-                className="p-2 rounded-full hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
-                title="Settings & Integrations"
-              >
-                <Settings className="w-4 h-4" />
-              </button>
-
-              {/* User Profile Pill */}
-              <div className="flex items-center gap-2 pl-2 pr-1 py-1 rounded-full bg-[#f8f9fa] dark:bg-[#17181b] border border-gray-200/80 dark:border-gray-700">
-                {user.photoURL ? (
-                  <img
-                    src={user.photoURL}
-                    alt={user.displayName}
-                    className="w-6 h-6 rounded-full"
-                  />
-                ) : (
-                  <div className="w-6 h-6 rounded-full bg-amber-500 text-white text-xs font-bold flex items-center justify-center">
-                    {user.displayName.charAt(0).toUpperCase()}
-                  </div>
-                )}
-                <span className="text-xs font-semibold max-w-[120px] truncate hidden sm:inline">
-                  {user.displayName}
-                </span>
-                <button
-                  onClick={async () => {
-                    await signOutGoogle();
-                    setUser(null);
-                  }}
-                  className="p-1.5 rounded-full hover:bg-rose-500/15 text-rose-500 transition-colors"
-                  title="Sign Out"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-          </header>
-        )}
-
-        {/* Active Story Workspace */}
+        {/* Active Story Workspace Area */}
         {activeStory && activeChapter ? (
           <div className="flex-1 flex overflow-hidden relative">
-            {/* Multi-Chapter List */}
-            {!isFullscreen && (
+            {/* Left/Center Editor Column (Story Editor Canvas + Bottom Horizontal Chapters Dock) */}
+            <div className="flex-1 flex flex-col h-full overflow-hidden relative">
+              <div className="flex-1 flex overflow-hidden relative">
+                <StoryEditor
+                  story={activeStory}
+                  activeChapter={activeChapter}
+                  settings={settings}
+                  isFullscreen={isFullscreen}
+                  isSaving={isSaving}
+                  hasUnsavedChanges={hasUnsavedChanges}
+                  viewMode={viewMode}
+                  charactersOpen={charactersOpen}
+                  onToggleFullscreen={toggleFullscreen}
+                  onUpdateStoryMeta={(title, synopsis) =>
+                    updateStoryInState((s) => ({ ...s, title, synopsis }))
+                  }
+                  onUpdateChapterContent={(content) =>
+                    updateStoryInState((s) => ({
+                      ...s,
+                      chapters: s.chapters.map((c) =>
+                        c.id === activeChapter.id
+                          ? {
+                              ...c,
+                              content,
+                              updatedAt: Date.now(),
+                              updatedBy: user.displayName || 'Writer',
+                            }
+                          : c
+                      ),
+                    }))
+                  }
+                  onOpenCharacters={() => {
+                    setCharactersOpen(true);
+                    setSuggestionsOpen(false);
+                  }}
+                  onOpenSuggestions={(quote) => {
+                    if (quote) {
+                      setActiveSuggestionQuote(quote);
+                    }
+                    setSuggestionsOpen(true);
+                    setCharactersOpen(false);
+                  }}
+                  onFocusSuggestion={(id) => {
+                    setFocusedSuggestionId(id);
+                    setSuggestionsOpen(true);
+                    setCharactersOpen(false);
+                  }}
+                />
+              </div>
+
+              {/* Horizontal Collapsible Bottom Chapters Dock (ALWAYS visible, including in Fullscreen!) */}
               <ChapterList
                 chapters={activeStory.chapters}
                 activeChapterId={activeChapter.id}
@@ -662,56 +840,18 @@ Continue your story...
                 onDeleteChapter={handleDeleteChapter}
                 onMoveChapter={handleMoveChapter}
               />
-            )}
+            </div>
 
-            {/* Main Editor Canvas */}
-            <StoryEditor
-              story={activeStory}
-              activeChapter={activeChapter}
-              settings={settings}
-              isFullscreen={isFullscreen}
-              isSaving={isSaving}
-              hasUnsavedChanges={hasUnsavedChanges}
-              onToggleFullscreen={toggleFullscreen}
-              onUpdateStoryMeta={(title, synopsis) =>
-                updateStoryInState((s) => ({ ...s, title, synopsis }))
-              }
-              onUpdateChapterContent={(content) =>
-                updateStoryInState((s) => ({
-                  ...s,
-                  chapters: s.chapters.map((c) =>
-                    c.id === activeChapter.id
-                      ? {
-                          ...c,
-                          content,
-                          updatedAt: Date.now(),
-                          updatedBy: user.displayName,
-                        }
-                      : c
-                  ),
-                }))
-              }
-              onSaveAndSync={handleSaveAndSync}
-              onOpenCharacters={() => {
-                setCharactersOpen(!charactersOpen);
-                setSuggestionsOpen(false);
-              }}
-              onOpenSuggestions={() => {
-                setSuggestionsOpen(!suggestionsOpen);
-                setCharactersOpen(false);
-              }}
-              onOpenHistory={handleOpenHistory}
-              onOpenPlaytest={() => setPlaytestOpen(true)}
-              charactersOpen={charactersOpen}
-              suggestionsOpen={suggestionsOpen}
-            />
-
-            {/* Smooth Animated Slide-Over Drawers */}
+            {/* Right Side Slide-Over Drawers (Full Height Beside Editor & Chapters Dock - Never Overlaps!) */}
             <CharactersDrawer
               isOpen={charactersOpen}
               onClose={() => setCharactersOpen(false)}
+              onOpen={() => {
+                setCharactersOpen(true);
+                setSuggestionsOpen(false);
+              }}
               characters={activeStory.characters}
-              currentUserName={user.displayName}
+              currentUserName={user.displayName || 'Writer'}
               onAddCharacter={handleAddCharacter}
               onDeleteCharacter={handleDeleteCharacter}
             />
@@ -719,13 +859,20 @@ Continue your story...
             <SuggestionsDrawer
               isOpen={suggestionsOpen}
               onClose={() => setSuggestionsOpen(false)}
+              onOpen={() => {
+                setSuggestionsOpen(true);
+                setCharactersOpen(false);
+              }}
               suggestions={activeStory.suggestions}
               chapters={activeStory.chapters}
               activeChapterId={activeChapter.id}
               currentUser={user}
+              initialQuote={activeSuggestionQuote}
+              onClearInitialQuote={() => setActiveSuggestionQuote('')}
               onAddSuggestion={handleAddSuggestion}
               onToggleStatus={handleToggleSuggestion}
               onDeleteSuggestion={handleDeleteSuggestion}
+              focusedId={focusedSuggestionId}
             />
           </div>
         ) : (
@@ -748,6 +895,15 @@ Continue your story...
         onSyncNow={handleSyncRemoteStory}
         onKeepLocal={() => setRemoteConflictStory(null)}
       />
+
+      {activeStory && (
+        <FlowchartExportModal
+          isOpen={flowchartOpen}
+          onClose={() => setFlowchartOpen(false)}
+          storyTitle={activeStory.title}
+          chapters={activeStory.chapters}
+        />
+      )}
 
       {activeStory && activeChapter && (
         <InkPlaytestModal

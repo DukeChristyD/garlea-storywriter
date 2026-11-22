@@ -19,6 +19,14 @@
     --text-secondary: #9aa0a6;
   }
 
+  .sepia {
+    --bg-canvas: #f4ecd8;
+    --bg-surface: #ede4d0;
+    --border-subtle: #d6c7a4;
+    --text-primary: #443525;
+    --text-secondary: #6c5942;
+  }
+
   body {
     background-color: var(--bg-canvas);
     color: var(--text-primary);

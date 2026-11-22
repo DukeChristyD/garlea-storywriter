@@ -1,5 +1,14 @@
 import React, { useState, useEffect } from 'react';
-import { Play, RotateCcw, X, Sparkles, ChevronRight } from 'lucide-react';
+import {
+  RotateCcw,
+  X,
+  ChevronRight,
+  Sun,
+  Moon,
+  BookOpen,
+  Sparkles,
+  Bookmark,
+} from 'lucide-react';
 import { Chapter } from '../types/story';
 import { parseInkChapter } from '../services/inkEngine';
 
@@ -10,6 +19,8 @@ interface InkPlaytestModalProps {
   chapter: Chapter;
 }
 
+type ReaderTheme = 'light' | 'sepia' | 'dark';
+
 export const InkPlaytestModal: React.FC<InkPlaytestModalProps> = ({
   isOpen,
   onClose,
@@ -19,6 +30,8 @@ export const InkPlaytestModal: React.FC<InkPlaytestModalProps> = ({
   const parsed = parseInkChapter(chapter.content);
   const [currentKnot, setCurrentKnot] = useState<string>(parsed.startNode);
   const [historyLog, setHistoryLog] = useState<string[]>([]);
+  const [readerTheme, setReaderTheme] = useState<ReaderTheme>('sepia');
+  const [readerFontSize, setReaderFontSize] = useState<number>(20);
 
   useEffect(() => {
     if (isOpen) {
@@ -27,6 +40,17 @@ export const InkPlaytestModal: React.FC<InkPlaytestModalProps> = ({
       setHistoryLog([]);
     }
   }, [isOpen, chapter]);
+
+  // Keyboard shortcut to close (Escape)
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && isOpen) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
@@ -42,83 +66,210 @@ export const InkPlaytestModal: React.FC<InkPlaytestModalProps> = ({
     setHistoryLog([]);
   };
 
-  return (
-    <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in">
-      <div className="w-full max-w-2xl max-h-[82vh] bg-white dark:bg-[#202124] rounded-3xl border border-gray-200 dark:border-gray-700 shadow-2xl flex flex-col overflow-hidden animate-scale-in">
-        <div className="px-6 py-4 border-b border-gray-200 dark:border-gray-800 flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="p-2 rounded-xl bg-emerald-500/15 text-emerald-500">
-              <Play className="w-4 h-4" />
-            </div>
-            <div>
-              <h3 className="font-bold text-sm">Interactive Reader Preview</h3>
-              <p className="text-[11px] text-[#5f6368] dark:text-[#9aa0a6]">
-                {storyTitle} • {chapter.title}
-              </p>
-            </div>
-          </div>
+  // Kindle theme styles
+  const themeClasses: Record<ReaderTheme, { bg: string; text: string; header: string; choice: string; border: string }> = {
+    light: {
+      bg: 'bg-[#fbfbf9]',
+      text: 'text-[#1c1c1c]',
+      header: 'border-b border-[#e8e6e0] bg-[#fbfbf9]/95 text-[#555555]',
+      choice: 'bg-[#f0eee9] hover:bg-[#e7e4dc] border-[#e2ded5] text-[#222222]',
+      border: 'border-[#e8e6e0]',
+    },
+    sepia: {
+      bg: 'bg-[#f4ecd8]',
+      text: 'text-[#443525]',
+      header: 'border-b border-[#ded2b8] bg-[#f4ecd8]/95 text-[#6c5942]',
+      choice: 'bg-[#e8ddc4] hover:bg-[#ded1b4] border-[#d6c7a4] text-[#3b2d1d]',
+      border: 'border-[#ded2b8]',
+    },
+    dark: {
+      bg: 'bg-[#141414]',
+      text: 'text-[#d8d8d8]',
+      header: 'border-b border-[#242424] bg-[#141414]/95 text-[#888888]',
+      choice: 'bg-[#1e1e1e] hover:bg-[#282828] border-[#2e2e2e] text-[#f0f0f0]',
+      border: 'border-[#242424]',
+    },
+  };
 
-          <div className="flex items-center gap-2">
-            <button
-              onClick={handleRestart}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-xs font-semibold transition-colors"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>Restart</span>
-            </button>
-            <button
-              onClick={onClose}
-              className="p-2 rounded-full hover:bg-black/5 dark:hover:bg-white/10"
-            >
-              <X className="w-4 h-4" />
-            </button>
+  const currentStyle = themeClasses[readerTheme];
+  const pageNumber = historyLog.length + 1;
+
+  return (
+    <div
+      className={`fixed inset-0 z-50 flex flex-col overflow-hidden transition-colors duration-300 ${currentStyle.bg} ${currentStyle.text} animate-fade-in`}
+    >
+      {/* Distraction-Free Kindle Comfort Header */}
+      <header
+        className={`w-full px-6 py-3.5 flex items-center justify-between flex-shrink-0 backdrop-blur-md transition-colors ${currentStyle.header}`}
+      >
+        <div className="flex items-center gap-3">
+          <div className="flex items-center gap-1.5 font-serif font-bold text-sm tracking-tight">
+            <Bookmark className="w-4 h-4 opacity-70" />
+            <span className="truncate max-w-[200px] sm:max-w-md">{storyTitle}</span>
           </div>
+          <span className="opacity-40">•</span>
+          <span className="text-xs font-serif italic opacity-80 truncate max-w-[150px]">
+            {chapter.title}
+          </span>
+          <span className="px-2 py-0.5 rounded-full text-[11px] font-sans font-semibold bg-black/5 dark:bg-white/10 opacity-75">
+            Page {pageNumber}
+          </span>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-7 space-y-5">
+        {/* Kindle Comfort Reading Controls */}
+        <div className="flex items-center gap-2">
+          {/* Themes: Light, Sepia, Dark */}
+          <div className="flex items-center gap-1 p-1 rounded-full bg-black/5 dark:bg-white/10">
+            <button
+              onClick={() => setReaderTheme('light')}
+              className={`p-1.5 rounded-full transition-all ${
+                readerTheme === 'light'
+                  ? 'bg-white text-gray-900 shadow-sm scale-105'
+                  : 'opacity-60 hover:opacity-100'
+              }`}
+              title="Kindle Paperwhite (Light)"
+            >
+              <Sun className="w-3.5 h-3.5" />
+            </button>
+            <button
+              onClick={() => setReaderTheme('sepia')}
+              className={`p-1.5 rounded-full transition-all ${
+                readerTheme === 'sepia'
+                  ? 'bg-[#ebdfc6] text-[#443525] shadow-sm scale-105'
+                  : 'opacity-60 hover:opacity-100'
+              }`}
+              title="Kindle Warm Sepia"
+            >
+              <BookOpen className="w-3.5 h-3.5" />
+            </button>
+            <button
+              onClick={() => setReaderTheme('dark')}
+              className={`p-1.5 rounded-full transition-all ${
+                readerTheme === 'dark'
+                  ? 'bg-neutral-800 text-white shadow-sm scale-105'
+                  : 'opacity-60 hover:opacity-100'
+              }`}
+              title="Kindle Charcoal (Dark)"
+            >
+              <Moon className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {/* Font Size Adjusters */}
+          <div className="flex items-center gap-1 px-2 py-1 rounded-full bg-black/5 dark:bg-white/10 text-xs font-serif">
+            <button
+              onClick={() => setReaderFontSize((prev) => Math.max(prev - 2, 14))}
+              className="px-1 hover:opacity-75"
+              title="Smaller font"
+            >
+              A-
+            </button>
+            <span className="opacity-40">|</span>
+            <button
+              onClick={() => setReaderFontSize((prev) => Math.min(prev + 2, 32))}
+              className="px-1 font-bold hover:opacity-75"
+              title="Larger font"
+            >
+              A+
+            </button>
+          </div>
+
+          {/* Restart */}
+          <button
+            onClick={handleRestart}
+            className="p-2 rounded-full hover:bg-black/5 dark:hover:bg-white/10 opacity-70 hover:opacity-100 transition-opacity"
+            title="Restart Chapter (First page)"
+          >
+            <RotateCcw className="w-4 h-4" />
+          </button>
+
+          {/* Close Reader */}
+          <button
+            onClick={onClose}
+            className="p-2 rounded-full hover:bg-black/5 dark:hover:bg-white/10 opacity-70 hover:opacity-100 transition-opacity"
+            title="Exit Reader (Esc)"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+      </header>
+
+      {/* Centered Story Text with Page Progression */}
+      <main className="flex-1 overflow-y-auto px-6 sm:px-12 py-8 sm:py-12 flex flex-col items-center">
+        <div className="w-full max-w-2xl sm:max-w-3xl flex-1 flex flex-col justify-start">
+          {/* Breadcrumb path history */}
           {historyLog.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#5f6368] dark:text-[#9aa0a6]">
-              <Sparkles className="w-3 h-3 text-amber-500" />
-              <span>Path:</span>
-              {historyLog.map((step, i) => (
-                <span key={i} className="px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-600 dark:text-amber-300">
+            <div className="mb-6 flex flex-wrap items-center gap-1.5 text-xs opacity-60 font-serif">
+              <Sparkles className="w-3.5 h-3.5 text-amber-500" />
+              <span>Decisions made:</span>
+              {historyLog.map((step, idx) => (
+                <span
+                  key={idx}
+                  className="px-2 py-0.5 rounded-full bg-black/5 dark:bg-white/10 italic text-[11px]"
+                >
                   {step}
                 </span>
               ))}
             </div>
           )}
 
-          <div className="space-y-4 font-serif text-base leading-relaxed">
+          {/* Current Page Story Content */}
+          <div
+            style={{ fontSize: `${readerFontSize}px`, lineHeight: 1.85 }}
+            className="font-serif space-y-6 tracking-normal transition-all animate-fade-in"
+          >
             {activeNode?.paragraphs.length ? (
-              activeNode.paragraphs.map((p, idx) => <p key={idx}>{p}</p>)
-            ) : (
-              <p className="italic text-[#5f6368]">(Empty knot: {currentKnot})</p>
-            )}
-          </div>
-
-          {/* Interactive Choices */}
-          <div className="pt-4 border-t border-gray-200/70 dark:border-gray-800 space-y-2">
-            {activeNode && !activeNode.isEnd && activeNode.choices.length > 0 ? (
-              activeNode.choices.map((c, idx) => (
-                <button
-                  key={idx}
-                  onClick={() => handleChoose(c.text, c.target)}
-                  className="w-full text-left px-4 py-3 rounded-2xl bg-amber-50/80 dark:bg-amber-500/10 hover:bg-amber-100 dark:hover:bg-amber-500/20 border border-amber-200/80 dark:border-amber-500/30 text-sm font-medium flex items-center justify-between transition-all group"
-                >
-                  <span>{c.text}</span>
-                  <ChevronRight className="w-4 h-4 text-amber-500 group-hover:translate-x-0.5 transition-transform" />
-                </button>
+              activeNode.paragraphs.map((para, idx) => (
+                <p key={idx} className="first-letter:text-2xl first-letter:font-bold">
+                  {para}
+                </p>
               ))
             ) : (
-              <div className="text-center py-4">
-                <span className="inline-block px-4 py-1.5 rounded-full bg-gray-100 dark:bg-gray-800 text-xs font-semibold text-[#5f6368] dark:text-[#9aa0a6]">
-                  — End of Branch —
-                </span>
-              </div>
+              <p className="italic opacity-50">(Scene knot: {currentKnot})</p>
             )}
           </div>
         </div>
-      </div>
+      </main>
+
+      {/* Bottom-Anchored Interactive Choices */}
+      <footer className={`w-full border-t py-6 px-6 sm:px-12 flex-shrink-0 transition-colors ${currentStyle.border}`}>
+        <div className="w-full max-w-2xl sm:max-w-3xl mx-auto space-y-3">
+          {activeNode && !activeNode.isEnd && activeNode.choices.length > 0 ? (
+            <div className="space-y-2.5">
+              <div className="text-xs uppercase font-sans tracking-widest opacity-60 text-center mb-1">
+                Choose how to proceed:
+              </div>
+              {activeNode.choices.map((choice, idx) => (
+                <button
+                  key={idx}
+                  onClick={() => handleChoose(choice.text, choice.target)}
+                  className={`w-full text-left px-5 py-4 rounded-2xl border transition-all duration-200 flex items-center justify-between group shadow-sm hover:shadow-md hover:-translate-y-0.5 ${currentStyle.choice}`}
+                >
+                  <span className="font-serif text-base sm:text-lg font-medium pr-4">
+                    {choice.text}
+                  </span>
+                  <ChevronRight className="w-5 h-5 flex-shrink-0 opacity-70 group-hover:opacity-100 group-hover:translate-x-1 transition-all" />
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="text-center py-4 space-y-3">
+              <div className="inline-block px-5 py-2 rounded-full bg-black/5 dark:bg-white/10 text-xs font-serif font-semibold opacity-75">
+                — End of Branch Path —
+              </div>
+              <div>
+                <button
+                  onClick={handleRestart}
+                  className="inline-flex items-center gap-2 px-5 py-2 rounded-full bg-amber-500 hover:bg-amber-600 text-white text-xs font-semibold shadow-sm transition-colors"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Start from Beginning</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </footer>
     </div>
   );
 };

@@ -7,6 +7,7 @@ import {
   Cpu,
   Sun,
   Moon,
+  BookOpen,
   Send,
   CheckCircle2,
   Keyboard,

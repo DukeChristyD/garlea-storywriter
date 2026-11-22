@@ -86,6 +86,7 @@ export async function createStoryVersionSnapshot(
 
   const snapshot: StoryVersion = {
     id: versionId,
+    versionId,
     storyId: story.id,
     timestamp: now,
     authorName: user.displayName,
@@ -94,6 +95,7 @@ export async function createStoryVersionSnapshot(
     title: story.title,
     synopsis: story.synopsis,
     chapters: JSON.parse(JSON.stringify(story.chapters)),
+    suggestions: JSON.parse(JSON.stringify(story.suggestions || [])),
   };
 
   // Save locally first

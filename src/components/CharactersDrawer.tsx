@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
-import { X, UserPlus, Trash2, Users, Sparkles } from 'lucide-react';
+import { X, UserPlus, Trash2, Users, Sparkles, PanelRightClose } from 'lucide-react';
 import { CharacterProfile, StoryAccentColor } from '../types/story';
 
 interface CharactersDrawerProps {
   isOpen: boolean;
   onClose: () => void;
+  onOpen: () => void;
   characters: CharacterProfile[];
   currentUserName: string;
   onAddCharacter: (char: CharacterProfile) => void;
@@ -23,6 +24,7 @@ const BADGE_COLORS: Record<StoryAccentColor, string> = {
 export const CharactersDrawer: React.FC<CharactersDrawerProps> = ({
   isOpen,
   onClose,
+  onOpen,
   characters,
   currentUserName,
   onAddCharacter,
@@ -34,7 +36,23 @@ export const CharactersDrawer: React.FC<CharactersDrawerProps> = ({
   const [bio, setBio] = useState('');
   const [accentColor, setAccentColor] = useState<StoryAccentColor>('amber');
 
-  if (!isOpen) return null;
+  // When collapsed: render sleek slim edge toggle on the right (above Suggestions)
+  if (!isOpen) {
+    return (
+      <div className="absolute right-0 top-[38%] -translate-y-1/2 z-30">
+        <button
+          onClick={onOpen}
+          className="flex items-center gap-1.5 py-3 px-1.5 rounded-l-2xl bg-white dark:bg-[#202124] border-l border-t border-b border-gray-200 dark:border-gray-700 shadow-keep text-xs font-semibold text-[#5f6368] dark:text-[#9aa0a6] hover:text-amber-500 hover:bg-amber-50 dark:hover:bg-amber-500/10 transition-all select-none cursor-pointer"
+          title="Expand Characters Panel"
+        >
+          <Users className="w-4 h-4 text-amber-500" />
+          <span className="[writing-mode:vertical-rl] rotate-180 text-[11px] font-bold tracking-wide">
+            Characters ({characters.length})
+          </span>
+        </button>
+      </div>
+    );
+  }
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -78,9 +96,10 @@ export const CharactersDrawer: React.FC<CharactersDrawerProps> = ({
         </div>
         <button
           onClick={onClose}
-          className="p-1.5 rounded-full hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
+          className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 text-[#5f6368] dark:text-[#9aa0a6] transition-colors"
+          title="Collapse Panel"
         >
-          <X className="w-4 h-4" />
+          <PanelRightClose className="w-4 h-4" />
         </button>
       </div>
 

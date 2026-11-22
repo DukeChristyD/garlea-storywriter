@@ -14,6 +14,8 @@ export interface UserProfile {
   email: string;
   photoURL: string;
   isDemo?: boolean;
+  discordServerName?: string;
+  discordServerId?: string;
 }
 
 export interface Chapter {
@@ -45,10 +47,14 @@ export interface StorySuggestion {
   text: string;
   status: 'open' | 'resolved';
   createdAt: number;
+  selectedText?: string;
+  startIndex?: number;
+  endIndex?: number;
 }
 
 export interface StoryVersion {
   id: string;
+  versionId?: string;
   storyId: string;
   timestamp: number;
   authorName: string;
@@ -57,6 +63,9 @@ export interface StoryVersion {
   title: string;
   synopsis: string;
   chapters: Chapter[];
+  nodes?: Record<string, any>;
+  suggestions?: StorySuggestion[];
+  rawPayload?: Record<string, any>;
 }
 
 export interface Story {
