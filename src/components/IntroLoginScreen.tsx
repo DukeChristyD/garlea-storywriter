@@ -8,10 +8,9 @@ import {
   Sun,
   Moon,
   ShieldCheck,
-  Play,
   Server,
 } from 'lucide-react';
-import { ThemeMode, UserProfile } from '../types/story';
+import { ThemeMode } from '../types/story';
 
 export const DiscordLogo: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
   <svg className={className} viewBox="0 0 24 24" fill="currentColor">
@@ -23,7 +22,6 @@ interface IntroLoginScreenProps {
   theme: ThemeMode;
   onToggleTheme: () => void;
   onDiscordSignIn: () => Promise<void> | void;
-  onEnterDemoMode?: (user: UserProfile) => void;
   discordServerPlaceholder?: string;
   authError?: string | null;
 }
@@ -32,7 +30,6 @@ export const IntroLoginScreen: React.FC<IntroLoginScreenProps> = ({
   theme,
   onToggleTheme,
   onDiscordSignIn,
-  onEnterDemoMode,
   discordServerPlaceholder = '',
   authError,
 }) => {
@@ -173,28 +170,6 @@ export const IntroLoginScreen: React.FC<IntroLoginScreenProps> = ({
                   <span>{loading ? 'Connecting to Discord...' : 'Continue with Discord'}</span>
                 </button>
 
-                {onEnterDemoMode && (
-                  <div className="pt-2 text-center">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onEnterDemoMode({
-                          uid: 'member_' + Date.now().toString(36),
-                          displayName: 'Story Writer',
-                          email: '',
-                          photoURL: '',
-                          isDemo: true,
-                          discordServerName: '',
-                        })
-                      }
-                      className="inline-flex items-center gap-1.5 text-xs text-[#5f6368] dark:text-[#9aa0a6] hover:text-amber-500 dark:hover:text-amber-400 font-medium transition-colors"
-                      title="Preview full workspace locally"
-                    >
-                      <Play className="w-3 h-3 text-amber-500" />
-                      <span>Or enter Sandbox Preview (Local)</span>
-                    </button>
-                  </div>
-                )}
               </div>
 
               <div className="mt-8 pt-5 border-t border-gray-100 dark:border-gray-800 flex items-center justify-center text-[11px] text-[#5f6368] dark:text-[#9aa0a6] gap-1.5">

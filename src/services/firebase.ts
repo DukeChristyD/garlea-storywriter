@@ -1,8 +1,6 @@
 import { initializeApp, getApps, FirebaseApp } from 'firebase/app';
 import {
   getAuth,
-  GoogleAuthProvider,
-  signInWithPopup,
   signOut as firebaseSignOut,
   onAuthStateChanged,
   Auth,
@@ -67,29 +65,7 @@ export function getFirebaseInstances() {
   return { app: appInstance, auth: authInstance, db: dbInstance };
 }
 
-export async function signInWithGoogleOnly(): Promise<UserProfile> {
-  if (!authInstance) {
-    const initialized = await initFirebase();
-    if (!initialized.auth) {
-      throw new Error(
-        'Firebase is not configured yet. Open Firebase Setup to paste your Google Firebase credentials, or use Sandbox Preview.'
-      );
-    }
-  }
-  const provider = new GoogleAuthProvider();
-  provider.setCustomParameters({ prompt: 'select_account' });
-  const result = await signInWithPopup(authInstance!, provider);
-  const user = result.user;
-  return {
-    uid: user.uid,
-    displayName: user.displayName || user.email?.split('@')[0] || 'Garlea Writer',
-    email: user.email || '',
-    photoURL: user.photoURL || '',
-    isDemo: false,
-  };
-}
-
-export async function signOutGoogle(): Promise<void> {
+export async function signOutCurrentUser(): Promise<void> {
   if (authInstance) {
     await firebaseSignOut(authInstance);
   }
@@ -109,7 +85,6 @@ export function subscribeToAuth(callback: (user: UserProfile | null) => void): (
       displayName: firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Writer',
       email: firebaseUser.email || '',
       photoURL: firebaseUser.photoURL || '',
-      isDemo: false,
     });
   });
 }

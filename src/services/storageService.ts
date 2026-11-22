@@ -112,9 +112,9 @@ export function saveLocalStories(stories: Story[]): void {
   }
 }
 
-export async function syncStoryToCloud(story: Story, isDemo?: boolean): Promise<void> {
+export async function syncStoryToCloud(story: Story): Promise<void> {
   const { db } = getFirebaseInstances();
-  if (!db || isDemo) return;
+  if (!db) return;
   await setDoc(doc(db, 'stories', story.id), story, { merge: true });
 }
 
@@ -125,9 +125,9 @@ export async function fetchSingleStoryFromCloud(storyId: string): Promise<Story 
   return snap.exists() ? (snap.data() as Story) : null;
 }
 
-export async function deleteStoryFromCloud(storyId: string, isDemo?: boolean): Promise<void> {
+export async function deleteStoryFromCloud(storyId: string): Promise<void> {
   const { db } = getFirebaseInstances();
-  if (!db || isDemo) return;
+  if (!db) return;
   await deleteDoc(doc(db, 'stories', storyId));
 }
 

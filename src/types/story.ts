@@ -19,7 +19,7 @@ export interface UserProfile {
   displayName: string;
   email: string;
   photoURL: string;
-  isDemo?: boolean;
+  discordUserId?: string;
   discordServerName?: string;
   discordServerId?: string;
 }

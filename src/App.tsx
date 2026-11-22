@@ -32,7 +32,8 @@ import {
 } from './types/story';
 import {
   initFirebase,
-  signOutGoogle,
+  signOutCurrentUser,
+  subscribeToAuth,
 } from './services/firebase';
 import {
   createStarterStories,
@@ -150,18 +151,37 @@ export function App() {
   // Initialize Firebase & subscribe to Auth
   useEffect(() => {
     // Bootstrap from VITE_FIREBASE_* so stale local settings cannot override the project env.
+    let unsubscribe = () => {};
     initFirebase().then(async () => {
       try {
         const { auth } = getFirebaseInstances();
         if (auth) {
           const discordUser = await completeDiscordSignIn(auth);
-          if (discordUser) setUser(discordUser);
+          if (discordUser) {
+            localStorage.setItem('garlea_discord_profile_v1', JSON.stringify(discordUser));
+            setUser(discordUser);
+          }
         }
       } catch (err) {
         setAuthError(err instanceof Error ? err.message : 'Discord Sign-In failed.');
       }
+      unsubscribe = subscribeToAuth((firebaseUser) => {
+        if (!firebaseUser) {
+          localStorage.removeItem('garlea_discord_profile_v1');
+          setUser(null);
+          return;
+        }
+        try {
+          const cached = JSON.parse(localStorage.getItem('garlea_discord_profile_v1') || 'null') as UserProfile | null;
+          if (cached?.uid === firebaseUser.uid && cached.discordServerId) {
+            setUser(cached);
+          }
+        } catch {
+          localStorage.removeItem('garlea_discord_profile_v1');
+        }
+      });
     });
-    return () => {};
+    return () => unsubscribe();
   }, []);
 
   // Load initial stories once logged in
@@ -178,8 +198,7 @@ export function App() {
     setActiveChapterId(initial[0].chapters[0]?.id || '');
 
     // Subscribe to real-time Firebase Firestore changes
-    if (!user.isDemo) {
-      const unsubCloud = subscribeToCloudStories((cloudStories) => {
+    const unsubCloud = subscribeToCloudStories((cloudStories) => {
         if (cloudStories.length === 0) return;
 
         setStories((prevLocal) => {
@@ -208,9 +227,8 @@ export function App() {
           saveLocalStories(merged);
           return merged;
         });
-      });
-      return () => unsubCloud();
-    }
+    });
+    return () => unsubCloud();
   }, [user]);
 
   const activeStory = stories.find((s) => s.id === activeStoryId) || stories[0] || null;
@@ -333,7 +351,7 @@ The story continues.
     setActiveChapterId(newChapId);
     setHasUnsavedChanges(false);
 
-    await syncStoryToCloud(newStory, user.isDemo);
+    await syncStoryToCloud(newStory);
     await createStoryVersionSnapshot(newStory, user, 'Created & published new story');
 
     if (settings.discordWebhookUrl && settings.notifyOnUpload) {
@@ -372,7 +390,7 @@ The story continues.
       setActiveChapterId(nextActive?.chapters[0]?.id || '');
     }
 
-    await deleteStoryFromCloud(storyId, user?.isDemo);
+    await deleteStoryFromCloud(storyId);
     setStoryToDelete(null);
     showToast(`Deleted "${target.title}"`, 'info');
   };
@@ -448,7 +466,7 @@ The story continues.
         return next;
       });
 
-      await syncStoryToCloud(updatedStory, user.isDemo);
+      await syncStoryToCloud(updatedStory);
       const updatedVersions = await createStoryVersionSnapshot(
         updatedStory,
         user,
@@ -626,7 +644,7 @@ Continue your story...
     setActiveChapterId(rolledStory.chapters[0]?.id || '');
     setHasUnsavedChanges(false);
 
-    await syncStoryToCloud(rolledStory, user.isDemo);
+    await syncStoryToCloud(rolledStory);
     await createStoryVersionSnapshot(
       rolledStory,
       user,
@@ -685,10 +703,6 @@ Continue your story...
           setSettings({ ...settings, theme: settings.theme === 'light' ? 'dark' : 'light' })
         }
         onDiscordSignIn={handleDiscordSignIn}
-        onEnterDemoMode={(demoUser) => {
-          setUser(demoUser);
-          showToast('Entered Garlea Sandbox Preview');
-        }}
         discordServerPlaceholder=""
         authError={authError}
       />
@@ -719,7 +733,8 @@ Continue your story...
           onSearchChange={setSearchQuery}
           user={user}
         onSignOut={async () => {
-            await signOutGoogle();
+            await signOutCurrentUser();
+            localStorage.removeItem('garlea_discord_profile_v1');
             setUser(null);
           }}
         />

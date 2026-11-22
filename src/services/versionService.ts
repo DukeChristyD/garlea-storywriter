@@ -119,7 +119,7 @@ export async function createStoryVersionSnapshot(
 
   // Save to Firestore subcollection if connected
   const { db } = getFirebaseInstances();
-  if (db && !user.isDemo) {
+  if (db) {
     try {
       await setDoc(doc(db, 'servers', guildId, 'versions', versionId), {
         versionId,

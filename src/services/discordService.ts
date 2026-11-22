@@ -5,15 +5,20 @@ const discordEnv = import.meta.env;
 
 export function beginDiscordSignIn(): void {
   const clientId = discordEnv.VITE_DISCORD_CLIENT_ID;
-  const redirectUri = discordEnv.VITE_DISCORD_REDIRECT_URI;
-  if (!clientId || !redirectUri) {
+  const configuredRedirectUri = discordEnv.VITE_DISCORD_REDIRECT_URI;
+  if (!clientId || !configuredRedirectUri) {
     throw new Error('Discord OAuth is not configured. Set VITE_DISCORD_CLIENT_ID and VITE_DISCORD_REDIRECT_URI.');
   }
+  const redirectUri = new URL(configuredRedirectUri).toString();
+  const stateBytes = crypto.getRandomValues(new Uint8Array(24));
+  const state = Array.from(stateBytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  sessionStorage.setItem('garlea_discord_oauth_state', state);
   const url = new URL('https://discord.com/api/oauth2/authorize');
   url.searchParams.set('client_id', clientId);
   url.searchParams.set('redirect_uri', redirectUri);
   url.searchParams.set('response_type', 'token');
   url.searchParams.set('scope', 'identify guilds');
+  url.searchParams.set('state', state);
   window.location.assign(url.toString());
 }
 
@@ -22,12 +27,19 @@ export async function completeDiscordSignIn(auth: Auth): Promise<UserProfile | n
   if (!hash) return null;
   const params = new URLSearchParams(hash.replace(/^#/, ''));
   const token = params.get('access_token');
+  const returnedState = params.get('state');
   const oauthError = params.get('error_description') || params.get('error');
   if (oauthError) {
     window.history.replaceState(null, document.title, `${window.location.pathname}${window.location.search}`);
     throw new Error('Discord authorization was not completed. Please try again.');
   }
   if (!token) return null;
+  const expectedState = sessionStorage.getItem('garlea_discord_oauth_state');
+  sessionStorage.removeItem('garlea_discord_oauth_state');
+  if (!expectedState || returnedState !== expectedState) {
+    window.history.replaceState(null, document.title, `${window.location.pathname}${window.location.search}`);
+    throw new Error('Discord sign-in could not be verified. Please try again.');
+  }
   window.history.replaceState(null, document.title, `${window.location.pathname}${window.location.search}`);
 
   const guildId = discordEnv.VITE_DISCORD_GUILD_ID;
@@ -43,15 +55,15 @@ export async function completeDiscordSignIn(auth: Auth): Promise<UserProfile | n
   const guild = guilds.find((item) => item.id === guildId);
   if (!guild) throw new Error('You must join the Garlea Discord server before accessing the shared workspace.');
 
-  await signInAnonymously(auth);
+  const firebaseCredential = await signInAnonymously(auth);
   return {
-    uid: discordUser.id,
+    uid: firebaseCredential.user.uid,
+    discordUserId: discordUser.id,
     displayName: discordUser.username || 'Discord Writer',
     email: '',
     photoURL: discordUser.avatar
       ? `https://cdn.discordapp.com/avatars/${discordUser.id}/${discordUser.avatar}.png`
       : '',
-    isDemo: false,
     discordServerId: guild.id,
     discordServerName: guild.name,
   };
