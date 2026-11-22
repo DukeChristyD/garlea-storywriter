@@ -20,7 +20,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   fontSize: 16,
   lineHeight: 1.75,
   autoSaveSeconds: 30,
-  discordWebhookUrl: import.meta.env.VITE_DISCORD_WEBHOOK_URL || '',
+  discordWebhookUrl: import.meta.env.VITE_GARLEA_WEBHOOK_URL || '',
   notifyOnUpload: true,
   notifyOnEdit: true,
   customApiEndpoint: import.meta.env.VITE_CUSTOM_API_ENDPOINT || '',

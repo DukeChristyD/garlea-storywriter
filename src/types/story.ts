@@ -3,10 +3,16 @@ export type ThemeMode = 'light' | 'dark';
 export type StoryAccentColor =
   | 'default'
   | 'amber'
+  | 'orange'
   | 'emerald'
+  | 'teal'
+  | 'cyan'
   | 'sky'
+  | 'indigo'
   | 'violet'
-  | 'rose';
+  | 'fuchsia'
+  | 'rose'
+  | 'pink';
 
 export interface UserProfile {
   uid: string;
@@ -31,6 +37,7 @@ export interface CharacterProfile {
   id: string;
   name: string;
   role: string;
+  persona?: string;
   traits: string[];
   bio: string;
   accentColor: StoryAccentColor;
@@ -48,6 +55,7 @@ export interface StorySuggestion {
   status: 'open' | 'resolved';
   createdAt: number;
   selectedText?: string;
+  lineIdx?: number;
   startIndex?: number;
   endIndex?: number;
 }

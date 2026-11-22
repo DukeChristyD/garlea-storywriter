@@ -12,6 +12,12 @@ import {
   Maximize2,
   Minimize2,
   Share2,
+  CheckCircle2,
+  AlertCircle,
+  AlertTriangle,
+  X,
+  Megaphone,
+  Trash2,
 } from 'lucide-react';
 import {
   AppSettings,
@@ -27,7 +33,6 @@ import {
 import {
   initFirebase,
   signOutGoogle,
-  subscribeToAuth,
 } from './services/firebase';
 import {
   createStarterStories,
@@ -37,8 +42,10 @@ import {
   saveSettings,
   subscribeToCloudStories,
   syncStoryToCloud,
+  deleteStoryFromCloud,
 } from './services/storageService';
-import { sendDiscordStoryNotification } from './services/discordService';
+import { completeDiscordSignIn, beginDiscordSignIn, sendDiscordStoryNotification, sendGarleaPublishWebhook } from './services/discordService';
+import { getFirebaseInstances } from './services/firebase';
 import {
   createStoryVersionSnapshot,
   getStoryVersions,
@@ -54,6 +61,7 @@ import { SyncConflictModal } from './components/SyncConflictModal';
 import { InkPlaytestModal } from './components/InkPlaytestModal';
 import { FlowchartExportModal } from './components/FlowchartExportModal';
 import { SettingsModal } from './components/SettingsModal';
+import { ConfirmationModal } from './components/ConfirmationModal';
 
 export function App() {
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
@@ -93,23 +101,39 @@ export function App() {
 
   // Inline suggestion linking
   const [activeSuggestionQuote, setActiveSuggestionQuote] = useState<string>('');
+  const [activeSuggestionLineIdx, setActiveSuggestionLineIdx] = useState<number | undefined>(undefined);
   const [focusedSuggestionId, setFocusedSuggestionId] = useState<string | null>(null);
 
   const [versions, setVersions] = useState<StoryVersion[]>([]);
   const [remoteConflictStory, setRemoteConflictStory] = useState<Story | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  // Confirmation Modals State
+  const [publishModalOpen, setPublishModalOpen] = useState(false);
+  const [announceModalOpen, setAnnounceModalOpen] = useState(false);
+  const [storyToDelete, setStoryToDelete] = useState<Story | null>(null);
+
+  // React Toast State
+  const [toast, setToast] = useState<{
+    id: string;
+    message: string;
+    type: 'success' | 'info' | 'error' | 'warning';
+  } | null>(null);
 
   const activeStoryRef = useRef<Story | null>(null);
   const unsavedRef = useRef<boolean>(false);
 
-  const showToast = useCallback((msg: string) => {
-    setToastMessage(msg);
-    setTimeout(() => {
-      setToastMessage((prev) => (prev === msg ? null : prev));
-    }, 3600);
-  }, []);
+  const showToast = useCallback(
+    (msg: string, type: 'success' | 'info' | 'error' | 'warning' = 'success') => {
+      const id = `toast_${Date.now()}`;
+      setToast({ id, message: msg, type });
+      setTimeout(() => {
+        setToast((prev) => (prev?.id === id ? null : prev));
+      }, 4000);
+    },
+    []
+  );
 
   // Apply Light / Dark Mode class on <html>
   useEffect(() => {
@@ -125,19 +149,19 @@ export function App() {
 
   // Initialize Firebase & subscribe to Auth
   useEffect(() => {
-    let unsubAuth = () => {};
-    initFirebase(settings.firebaseConfig).then(() => {
-      unsubAuth = subscribeToAuth((authenticatedUser) => {
-        if (authenticatedUser) {
-          setUser((prev) => ({
-            ...authenticatedUser,
-            discordServerName: prev?.discordServerName || '',
-          }));
-          setAuthError(null);
+    // Bootstrap from VITE_FIREBASE_* so stale local settings cannot override the project env.
+    initFirebase().then(async () => {
+      try {
+        const { auth } = getFirebaseInstances();
+        if (auth) {
+          const discordUser = await completeDiscordSignIn(auth);
+          if (discordUser) setUser(discordUser);
         }
-      });
+      } catch (err) {
+        setAuthError(err instanceof Error ? err.message : 'Discord Sign-In failed.');
+      }
     });
-    return () => unsubAuth();
+    return () => {};
   }, []);
 
   // Load initial stories once logged in
@@ -239,20 +263,11 @@ export function App() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   });
 
-  // Discord SSO Authentication Handler (clean mock/prop interface ready for backend OAuth wiring)
+  // Start the configured Discord implicit OAuth flow.
   const handleDiscordSignIn = async () => {
     setAuthError(null);
     try {
-      const discordUser: UserProfile = {
-        uid: 'member_' + Math.random().toString(36).slice(2, 9),
-        displayName: 'Story Writer',
-        email: '',
-        photoURL: '',
-        isDemo: true,
-        discordServerName: '',
-      };
-      setUser(discordUser);
-      showToast(`Welcome to Garlea, ${discordUser.displayName}!`);
+      beginDiscordSignIn();
     } catch (err: any) {
       setAuthError(err?.message || 'Discord Sign-In failed.');
     }
@@ -275,15 +290,15 @@ export function App() {
     setHasUnsavedChanges(true);
   };
 
-  const handleCreateStory = async () => {
+  const handleCreateStory = async (title?: string, color?: StoryAccentColor) => {
     if (!user) return;
     const now = Date.now();
     const newChapId = `chap_${now}`;
     const newStory: Story = {
       id: `story_${now}`,
-      title: 'Untitled Interactive Story',
-      synopsis: 'A new branching narrative in Garlea.',
-      accentColor: 'default',
+      title: title?.trim() || 'Untitled Story',
+      synopsis: '',
+      accentColor: color || 'default',
       createdAt: now,
       createdBy: { uid: user.uid, name: user.displayName, email: user.email },
       updatedAt: now,
@@ -335,6 +350,62 @@ The story continues.
     showToast('New story tab created & published!');
   };
 
+  const handleDeleteStory = (storyId: string) => {
+    const target = stories.find((s) => s.id === storyId);
+    if (!target) return;
+    setStoryToDelete(target);
+  };
+
+  const confirmDeleteStory = async (target: Story) => {
+    const storyId = target.id;
+    const nextStories = stories.filter((s) => s.id !== storyId);
+    setStories(nextStories);
+    saveLocalStories(nextStories);
+
+    const nextOpenTabs = openTabIds.filter((id) => id !== storyId);
+    setOpenTabIds(nextOpenTabs);
+
+    if (activeStoryId === storyId) {
+      const nextActiveId = nextOpenTabs[0] || nextStories[0]?.id || null;
+      setActiveStoryId(nextActiveId);
+      const nextActive = nextStories.find((s) => s.id === nextActiveId);
+      setActiveChapterId(nextActive?.chapters[0]?.id || '');
+    }
+
+    await deleteStoryFromCloud(storyId, user?.isDemo);
+    setStoryToDelete(null);
+    showToast(`Deleted "${target.title}"`, 'info');
+  };
+
+  const handleConfirmAnnounceSuggestions = async () => {
+    if (!activeStory || !user) return;
+    const openList = activeStory.suggestions.filter((s) => s.status === 'open');
+    const serverName = user.discordServerName || 'Discord Server';
+
+    const customWebhook = settings.discordWebhookUrl?.trim();
+    const envWebhook = import.meta.env.VITE_GARLEA_WEBHOOK_URL?.trim();
+    const announceWebhook = customWebhook || envWebhook;
+
+    if (announceWebhook) {
+      await sendDiscordStoryNotification({
+        webhookUrl: announceWebhook,
+        action: 'broadcast',
+        userName: user.displayName || 'Writer',
+        userEmail: user.email,
+        storyTitle: `${activeStory.title} (Suggestions Broadcast)`,
+        chapterTitle: `#announcements`,
+        wordCount: openList.length,
+        revision: activeStory.revision,
+      });
+    }
+
+    setAnnounceModalOpen(false);
+    showToast(
+      `Announced ${openList.length} suggestion${openList.length === 1 ? '' : 's'} to ${serverName}'s #announcements channel!`,
+      'success'
+    );
+  };
+
   const handleSelectTab = (storyId: string) => {
     if (!openTabIds.includes(storyId)) {
       setOpenTabIds((prev) => [...prev, storyId]);
@@ -381,8 +452,7 @@ The story continues.
       const updatedVersions = await createStoryVersionSnapshot(
         updatedStory,
         user,
-        `${action === 'uploaded' ? 'Published' : 'Updated'} (${
-          activeChapter?.title || 'Story'
+        `${action === 'uploaded' ? 'Published' : 'Updated'} (${activeChapter?.title || 'Story'
         })`
       );
       setVersions(updatedVersions);
@@ -393,28 +463,50 @@ The story continues.
         0
       );
 
-      if (
-        settings.discordWebhookUrl &&
+      // Determine webhook targets: custom webhook in settings vs VITE_GARLEA_WEBHOOK_URL in .env
+      const customWebhook = settings.discordWebhookUrl?.trim();
+      const envWebhook = import.meta.env.VITE_GARLEA_WEBHOOK_URL?.trim();
+
+      const shouldNotifyCustom =
+        customWebhook &&
         ((action === 'uploaded' && settings.notifyOnUpload) ||
-          (action === 'edited' && settings.notifyOnEdit))
-      ) {
+          (action === 'edited' && settings.notifyOnEdit));
+
+      const targetWebhooks: string[] = [];
+      if (shouldNotifyCustom) {
+        targetWebhooks.push(customWebhook);
+      }
+      if (envWebhook && !targetWebhooks.includes(envWebhook)) {
+        targetWebhooks.push(envWebhook);
+      }
+
+      let webhookDelivered = false;
+      let webhookError = '';
+
+      for (const webhookUrl of targetWebhooks) {
         const res = await sendDiscordStoryNotification({
-          webhookUrl: settings.discordWebhookUrl,
+          webhookUrl,
           action,
-          userName: user.displayName,
+          userName: user.displayName || 'Writer',
           userEmail: user.email,
           storyTitle: updatedStory.title,
-          chapterTitle: activeChapter?.title,
+          chapterTitle: activeChapter?.title || 'No active chapter',
           wordCount: totalWords,
           revision: updatedStory.revision,
         });
         if (res.ok) {
-          showToast(`Published v${updatedStory.revision} & alerted Discord!`);
+          webhookDelivered = true;
         } else {
-          showToast(`Published v${updatedStory.revision} (Discord: ${res.error})`);
+          webhookError = res.error || 'Failed to send webhook';
         }
+      }
+
+      if (webhookDelivered) {
+        showToast(`Published v${updatedStory.revision} & alerted Discord!`, 'success');
+      } else if (webhookError && targetWebhooks.length > 0) {
+        showToast(`Published v${updatedStory.revision} (Discord: ${webhookError})`, 'warning');
       } else {
-        showToast(`Published revision v${updatedStory.revision}`);
+        showToast(`Published revision v${updatedStory.revision}`, 'success');
       }
     } finally {
       setIsSaving(false);
@@ -506,7 +598,7 @@ Continue your story...
   // Open 7-Day Version History
   const handleOpenHistory = async () => {
     if (!activeStory) return;
-    const list = await getStoryVersions(activeStory.id);
+    const list = await getStoryVersions(`${user?.discordServerId || 'local'}:${activeStory.id}`);
     setVersions(list);
     setHistoryOpen(true);
   };
@@ -541,11 +633,15 @@ Continue your story...
       `Rolled back to ${new Date(version.timestamp).toLocaleString()}`
     );
 
-    if (settings.discordWebhookUrl) {
+    const customWebhook = settings.discordWebhookUrl?.trim();
+    const envWebhook = import.meta.env.VITE_GARLEA_WEBHOOK_URL?.trim();
+    const rollbackWebhook = customWebhook || envWebhook;
+
+    if (rollbackWebhook) {
       await sendDiscordStoryNotification({
-        webhookUrl: settings.discordWebhookUrl,
+        webhookUrl: rollbackWebhook,
         action: 'rolled_back',
-        userName: user.displayName,
+        userName: user.displayName || 'Writer',
         userEmail: user.email,
         storyTitle: rolledStory.title,
         revision: rolledStory.revision,
@@ -571,6 +667,15 @@ Continue your story...
     updateStoryInState((s) => ({ ...s, accentColor: accent }));
   };
 
+  const handleUpdateStoryMetaAndColor = (storyId: string, title: string, color: StoryAccentColor) => {
+    setStories((prev) => {
+      const next = prev.map((s) => (s.id === storyId ? { ...s, title, accentColor: color } : s));
+      saveLocalStories(next);
+      return next;
+    });
+    showToast('Story updated!', 'success');
+  };
+
   // Gate: Intro -> Discord SSO Single Login
   if (!user) {
     return (
@@ -594,9 +699,8 @@ Continue your story...
 
   return (
     <div
-      className={`h-screen w-screen flex overflow-hidden bg-[#f8f9fa] dark:bg-[#17181b] text-[#202124] dark:text-[#e8eaed] ${
-        isFullscreen ? 'fixed inset-0 z-40' : ''
-      }`}
+      className={`h-screen w-screen flex overflow-hidden bg-[#f8f9fa] dark:bg-[#17181b] text-[#202124] dark:text-[#e8eaed] ${isFullscreen ? 'fixed inset-0 z-40' : ''
+        }`}
     >
       {/* Left Chrome / Opera Style Story Tab Bar (Hidden in Zen Fullscreen) */}
       {!isFullscreen && (
@@ -609,10 +713,12 @@ Continue your story...
           onSelectTab={handleSelectTab}
           onCloseTab={handleCloseTab}
           onCreateStory={handleCreateStory}
+          onDeleteStory={handleDeleteStory}
+          onUpdateStoryMetaAndColor={handleUpdateStoryMetaAndColor}
           searchQuery={searchQuery}
           onSearchChange={setSearchQuery}
           user={user}
-          onSignOut={async () => {
+        onSignOut={async () => {
             await signOutGoogle();
             setUser(null);
           }}
@@ -621,27 +727,20 @@ Continue your story...
 
       {/* Right Main Workspace */}
       <div className="flex-1 flex flex-col h-full overflow-hidden">
-        {/* Unified Single-Row Top Navbar: Server Pill v | Preview v | Raw Ink/Sheet View ... History | Theme Toggle | Fullscreen | Publish */}
+        {/* Unified Single-Row Top Navbar: Server Pill (Display Only) | Preview v | Raw Ink/Sheet View ... History | Theme Toggle | Fullscreen | Publish */}
         <header className="h-14 px-5 border-b border-gray-200/80 dark:border-gray-800 bg-white dark:bg-[#202124] flex items-center justify-between flex-shrink-0 z-20">
-          {/* Left: Server Pill with Dropdown | Divider | Preview Dropdown | Raw Ink/Sheet View Toggle */}
+          {/* Left: Server Pill (Display Only) | Divider | Preview Dropdown | Raw Ink/Sheet View Toggle */}
           <div className="flex items-center gap-3">
-            {/* Active Discord Server Pill with Chevron */}
-            <button
-              onClick={() => {
-                const next = prompt('Enter Discord Server Workspace Name:', activeDiscordServer);
-                if (next !== null) {
-                  setUser({ ...user, discordServerName: next.trim() });
-                }
-              }}
-              className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-[#5865F2]/10 dark:bg-[#5865F2]/20 border border-[#5865F2]/25 text-[#5865F2] dark:text-[#7983f5] text-xs font-semibold shadow-sm hover:bg-[#5865F2]/15 transition-colors cursor-pointer"
-              title="Click to set or change Discord Server Name"
+            {/* Active Discord Server Pill (Display Only - Non-interactive) */}
+            <div
+              className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-[#5865F2]/10 dark:bg-[#5865F2]/20 border border-[#5865F2]/25 text-[#5865F2] dark:text-[#7983f5] text-xs font-semibold select-none"
+              title="Discord Server Workspace"
             >
               <DiscordLogo className="w-3.5 h-3.5 flex-shrink-0" />
               <span className="truncate max-w-[180px]">
-                {activeDiscordServer || 'Connect Server'}
+                {activeDiscordServer || 'Discord Server'}
               </span>
-              <ChevronDown className="w-3 h-3 flex-shrink-0 opacity-70" />
-            </button>
+            </div>
 
             {/* Subtle Vertical Divider */}
             <div className="h-5 w-px bg-gray-200 dark:bg-gray-700" />
@@ -694,11 +793,10 @@ Continue your story...
             {/* Toggle View: Sheet vs Raw Ink */}
             <button
               onClick={() => setViewMode(viewMode === 'sheet' ? 'raw' : 'sheet')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold transition-colors border ${
-                viewMode === 'raw'
-                  ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-400'
-                  : 'bg-black/[0.03] dark:bg-white/[0.05] border-transparent hover:bg-black/[0.06] text-[#5f6368] dark:text-[#9aa0a6]'
-              }`}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold transition-colors border ${viewMode === 'raw'
+                ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-400'
+                : 'bg-black/[0.03] dark:bg-white/[0.05] border-transparent hover:bg-black/[0.06] text-[#5f6368] dark:text-[#9aa0a6]'
+                }`}
               title="Toggle between Sheet View and Raw Ink editor"
             >
               {viewMode === 'raw' ? (
@@ -761,14 +859,10 @@ Continue your story...
             {/* Publish Button with paper airplane icon */}
             {activeStory && (
               <button
-                onClick={() =>
-                  handleSaveAndSync(
-                    activeStory.revision === 1 && hasUnsavedChanges ? 'uploaded' : 'edited'
-                  )
-                }
+                onClick={() => setPublishModalOpen(true)}
                 disabled={isSaving}
                 className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-amber-500 hover:bg-amber-600 text-white text-xs font-semibold shadow-sm transition-all duration-150 hover:-translate-y-0.5 active:translate-y-0 disabled:opacity-60"
-                title="Publish revision & notify Discord"
+                title="Publish story revisions to cloud & Discord"
               >
                 <Send className="w-3.5 h-3.5" />
                 <span>{isSaving ? 'Publishing...' : 'Publish'}</span>
@@ -802,11 +896,11 @@ Continue your story...
                       chapters: s.chapters.map((c) =>
                         c.id === activeChapter.id
                           ? {
-                              ...c,
-                              content,
-                              updatedAt: Date.now(),
-                              updatedBy: user.displayName || 'Writer',
-                            }
+                            ...c,
+                            content,
+                            updatedAt: Date.now(),
+                            updatedBy: user.displayName || 'Writer',
+                          }
                           : c
                       ),
                     }))
@@ -815,10 +909,11 @@ Continue your story...
                     setCharactersOpen(true);
                     setSuggestionsOpen(false);
                   }}
-                  onOpenSuggestions={(quote) => {
+                  onOpenSuggestions={(quote, lineIdx) => {
                     if (quote) {
                       setActiveSuggestionQuote(quote);
                     }
+                    setActiveSuggestionLineIdx(lineIdx);
                     setSuggestionsOpen(true);
                     setCharactersOpen(false);
                   }}
@@ -827,6 +922,7 @@ Continue your story...
                     setSuggestionsOpen(true);
                     setCharactersOpen(false);
                   }}
+                  onToast={showToast}
                 />
               </div>
 
@@ -845,6 +941,7 @@ Continue your story...
             {/* Right Side Slide-Over Drawers (Full Height Beside Editor & Chapters Dock - Never Overlaps!) */}
             <CharactersDrawer
               isOpen={charactersOpen}
+              isAnyDrawerOpen={charactersOpen || suggestionsOpen}
               onClose={() => setCharactersOpen(false)}
               onOpen={() => {
                 setCharactersOpen(true);
@@ -858,6 +955,7 @@ Continue your story...
 
             <SuggestionsDrawer
               isOpen={suggestionsOpen}
+              isAnyDrawerOpen={charactersOpen || suggestionsOpen}
               onClose={() => setSuggestionsOpen(false)}
               onOpen={() => {
                 setSuggestionsOpen(true);
@@ -868,11 +966,16 @@ Continue your story...
               activeChapterId={activeChapter.id}
               currentUser={user}
               initialQuote={activeSuggestionQuote}
-              onClearInitialQuote={() => setActiveSuggestionQuote('')}
+              initialLineIdx={activeSuggestionLineIdx}
+              onClearInitialQuote={() => {
+                setActiveSuggestionQuote('');
+                setActiveSuggestionLineIdx(undefined);
+              }}
               onAddSuggestion={handleAddSuggestion}
               onToggleStatus={handleToggleSuggestion}
               onDeleteSuggestion={handleDeleteSuggestion}
               focusedId={focusedSuggestionId}
+              onAnnounceSuggestions={() => setAnnounceModalOpen(true)}
             />
           </div>
         ) : (
@@ -924,11 +1027,167 @@ Continue your story...
         userName={user.displayName}
       />
 
-      {/* Toast Notification */}
-      {toastMessage && (
-        <div className="fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-full bg-[#202124] dark:bg-white text-white dark:text-[#202124] text-xs font-semibold shadow-lg flex items-center gap-2 animate-scale-in">
-          <Sparkles className="w-3.5 h-3.5 text-amber-400 dark:text-amber-600" />
-          <span>{toastMessage}</span>
+      {/* Confirmation Modal: Publish Story */}
+      {activeStory && (
+        <ConfirmationModal
+          isOpen={publishModalOpen}
+          onClose={() => setPublishModalOpen(false)}
+          onConfirm={async () => {
+            setPublishModalOpen(false);
+            const action =
+              activeStory.revision === 1 && hasUnsavedChanges ? 'uploaded' : 'edited';
+            await handleSaveAndSync(action);
+          }}
+          variant="publish"
+          title="Publish Story Revisions"
+          confirmLabel="Confirm & Publish"
+          loading={isSaving}
+          description={
+            <div className="space-y-3">
+              <p className="text-sm font-semibold text-[#202124] dark:text-[#e8eaed]">
+                Are you ready to publish your story updates?
+              </p>
+              <div className="p-3.5 rounded-2xl bg-[#f8f9fa] dark:bg-[#17181b] border border-gray-200 dark:border-gray-800 space-y-2 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="text-[#5f6368] dark:text-[#9aa0a6]">Story Title:</span>
+                  <span className="font-bold text-[#202124] dark:text-[#e8eaed] truncate max-w-[200px]">
+                    {activeStory.title || 'Untitled Story'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-[#5f6368] dark:text-[#9aa0a6]">Chapters to Publish:</span>
+                  <span className="font-bold text-amber-600 dark:text-amber-400">
+                    {activeStory.chapters.length}{' '}
+                    {activeStory.chapters.length === 1 ? 'chapter' : 'chapters'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-[#5f6368] dark:text-[#9aa0a6]">Total Word Count:</span>
+                  <span className="font-mono text-[#202124] dark:text-[#e8eaed]">
+                    {activeStory.chapters.reduce(
+                      (acc, ch) => acc + ch.content.trim().split(/\s+/).filter(Boolean).length,
+                      0
+                    )}{' '}
+                    words
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-[#5f6368] dark:text-[#9aa0a6]">Revision:</span>
+                  <span className="font-mono text-[#202124] dark:text-[#e8eaed]">
+                    v{activeStory.revision + 1}
+                  </span>
+                </div>
+              </div>
+              <p className="text-[11px] text-[#5f6368] dark:text-[#9aa0a6]">
+                This will save revisions to the cloud and notify collaborators on Discord with chapter & word count details.
+              </p>
+            </div>
+          }
+        />
+      )}
+
+      {/* Confirmation Modal: Announce Suggestions */}
+      {activeStory && (
+        <ConfirmationModal
+          isOpen={announceModalOpen}
+          onClose={() => setAnnounceModalOpen(false)}
+          onConfirm={handleConfirmAnnounceSuggestions}
+          variant="announce"
+          title="Announce Suggestions"
+          confirmLabel="Confirm & Announce"
+          description={
+            <div className="space-y-3">
+              <p className="text-sm font-semibold text-[#202124] dark:text-[#e8eaed]">
+                Broadcast suggestions to collaborators?
+              </p>
+              <div className="p-3.5 rounded-2xl bg-sky-500/10 border border-sky-500/20 text-xs text-[#202124] dark:text-[#e8eaed] space-y-1.5">
+                <p>
+                  This will be announced in{' '}
+                  <span className="font-bold text-[#5865F2]">
+                    {user?.discordServerName || 'Discord Server'}
+                  </span>
+                  's{' '}
+                  <span className="font-bold font-mono text-emerald-600 dark:text-emerald-400">
+                    #announcements
+                  </span>{' '}
+                  channel.
+                </p>
+                <p className="text-[11px] text-[#5f6368] dark:text-[#9aa0a6]">
+                  Total open suggestions:{' '}
+                  <span className="font-bold text-sky-600 dark:text-sky-400">
+                    {activeStory.suggestions.filter((s) => s.status === 'open').length} open
+                  </span>
+                </p>
+              </div>
+              <p className="text-[11px] text-[#5f6368] dark:text-[#9aa0a6]">
+                Collaborators will receive an announcement digest summarizing active suggestion threads and target chapters.
+              </p>
+            </div>
+          }
+        />
+      )}
+
+      {/* Confirmation Modal: Delete Story */}
+      <ConfirmationModal
+        isOpen={Boolean(storyToDelete)}
+        onClose={() => setStoryToDelete(null)}
+        onConfirm={() => storyToDelete && confirmDeleteStory(storyToDelete)}
+        variant="danger"
+        title="Delete Story"
+        confirmLabel="Permanently Delete"
+        description={
+          <div className="space-y-3">
+            <p className="text-sm font-semibold text-[#202124] dark:text-[#e8eaed]">
+              Permanently delete &ldquo;{storyToDelete?.title}&rdquo;?
+            </p>
+            <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-700 dark:text-rose-300 text-xs space-y-1">
+              <p>
+                This will delete all {storyToDelete?.chapters.length || 0} chapters, version snapshots, and cast profiles.
+              </p>
+              <p className="font-semibold">This action cannot be undone.</p>
+            </div>
+          </div>
+        }
+      />
+
+      {/* React Toast Notification Container */}
+      {toast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-5 right-5 z-50 px-4 py-3 rounded-2xl bg-white dark:bg-[#202124] border border-gray-200/90 dark:border-gray-700/80 shadow-2xl flex items-center gap-3 animate-slide-in-up select-none max-w-sm"
+        >
+          {toast.type === 'success' && (
+            <div className="p-1.5 rounded-xl bg-emerald-500/15 text-emerald-500 flex-shrink-0">
+              <CheckCircle2 className="w-4 h-4" />
+            </div>
+          )}
+          {toast.type === 'error' && (
+            <div className="p-1.5 rounded-xl bg-rose-500/15 text-rose-500 flex-shrink-0">
+              <AlertCircle className="w-4 h-4" />
+            </div>
+          )}
+          {toast.type === 'warning' && (
+            <div className="p-1.5 rounded-xl bg-amber-500/15 text-amber-500 flex-shrink-0">
+              <AlertTriangle className="w-4 h-4" />
+            </div>
+          )}
+          {toast.type === 'info' && (
+            <div className="p-1.5 rounded-xl bg-sky-500/15 text-sky-500 flex-shrink-0">
+              <Sparkles className="w-4 h-4" />
+            </div>
+          )}
+          <span className="text-xs font-semibold text-[#202124] dark:text-[#e8eaed] leading-snug">
+            {toast.message}
+          </span>
+          <button
+            type="button"
+            onClick={() => setToast(null)}
+            className="p-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition-colors ml-auto flex-shrink-0"
+            title="Dismiss"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
     </div>

@@ -6,5 +6,8 @@ export default defineConfig({
   server: {
     port: 5173,
     open: true
+  },
+  preview: {
+    allowedHosts: ['garlea-storywriter.onrender.com'],
   }
 });

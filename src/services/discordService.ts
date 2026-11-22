@@ -1,6 +1,65 @@
+import { Auth, signInAnonymously } from 'firebase/auth';
+import { UserProfile } from '../types/story';
+
+const discordEnv = import.meta.env;
+
+export function beginDiscordSignIn(): void {
+  const clientId = discordEnv.VITE_DISCORD_CLIENT_ID;
+  const redirectUri = discordEnv.VITE_DISCORD_REDIRECT_URI;
+  if (!clientId || !redirectUri) {
+    throw new Error('Discord OAuth is not configured. Set VITE_DISCORD_CLIENT_ID and VITE_DISCORD_REDIRECT_URI.');
+  }
+  const url = new URL('https://discord.com/api/oauth2/authorize');
+  url.searchParams.set('client_id', clientId);
+  url.searchParams.set('redirect_uri', redirectUri);
+  url.searchParams.set('response_type', 'token');
+  url.searchParams.set('scope', 'identify guilds');
+  window.location.assign(url.toString());
+}
+
+export async function completeDiscordSignIn(auth: Auth): Promise<UserProfile | null> {
+  const hash = window.location.hash;
+  if (!hash) return null;
+  const params = new URLSearchParams(hash.replace(/^#/, ''));
+  const token = params.get('access_token');
+  const oauthError = params.get('error_description') || params.get('error');
+  if (oauthError) {
+    window.history.replaceState(null, document.title, `${window.location.pathname}${window.location.search}`);
+    throw new Error('Discord authorization was not completed. Please try again.');
+  }
+  if (!token) return null;
+  window.history.replaceState(null, document.title, `${window.location.pathname}${window.location.search}`);
+
+  const guildId = discordEnv.VITE_DISCORD_GUILD_ID;
+  if (!guildId) throw new Error('Discord server gate is not configured. Set VITE_DISCORD_GUILD_ID.');
+  const headers = { Authorization: `Bearer ${token}` };
+  const [userResponse, guildResponse] = await Promise.all([
+    fetch('https://discord.com/api/users/@me', { headers }),
+    fetch('https://discord.com/api/users/@me/guilds', { headers }),
+  ]);
+  if (!userResponse.ok || !guildResponse.ok) throw new Error('Discord sign-in failed. Please try again.');
+  const discordUser = await userResponse.json();
+  const guilds: Array<{ id: string; name: string }> = await guildResponse.json();
+  const guild = guilds.find((item) => item.id === guildId);
+  if (!guild) throw new Error('You must join the Garlea Discord server before accessing the shared workspace.');
+
+  await signInAnonymously(auth);
+  return {
+    uid: discordUser.id,
+    displayName: discordUser.username || 'Discord Writer',
+    email: '',
+    photoURL: discordUser.avatar
+      ? `https://cdn.discordapp.com/avatars/${discordUser.id}/${discordUser.avatar}.png`
+      : '',
+    isDemo: false,
+    discordServerId: guild.id,
+    discordServerName: guild.name,
+  };
+}
+
 export interface DiscordNotificationPayload {
-  webhookUrl: string;
-  action: 'uploaded' | 'edited' | 'rolled_back';
+  webhookUrl?: string;
+  action: 'uploaded' | 'edited' | 'rolled_back' | 'broadcast';
   userName: string;
   userEmail?: string;
   storyTitle: string;
@@ -9,51 +68,75 @@ export interface DiscordNotificationPayload {
   revision?: number;
 }
 
-export async function sendDiscordStoryNotification(
-  payload: DiscordNotificationPayload
-): Promise<{ ok: boolean; error?: string }> {
-  const url = payload.webhookUrl?.trim();
-  if (!url) {
-    return { ok: false, error: 'No Discord Webhook URL configured.' };
-  }
-
+export function createDiscordStoryEmbed(payload: DiscordNotificationPayload) {
   const now = new Date();
-  const formattedTime = now.toLocaleString(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  });
+  const formattedTime =
+    now.toLocaleDateString('en-GB', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    }) +
+    ', ' +
+    now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
 
   const actionVerb =
     payload.action === 'uploaded'
       ? 'uploaded a new story'
       : payload.action === 'rolled_back'
       ? 'rolled back a story version'
+      : payload.action === 'broadcast'
+      ? 'broadcasted suggestions for review'
       : 'edited a story';
 
-  const colorMap = {
-    uploaded: 0x10b981, // Emerald
-    edited: 0xf59e0b,   // Amber
-    rolled_back: 0x6366f1, // Indigo
+  // Discord Embed Color Palette matching Garlea screenshot
+  // uploaded: Emerald green (0x10b981)
+  // edited: Amber / Orange (0xf59e0b)
+  // rolled_back: Indigo / Blurple (0x6366f1)
+  // broadcast: Sky blue (0x3b82f6)
+  const colorMap: Record<string, number> = {
+    uploaded: 0x10b981,
+    edited: 0xf59e0b,
+    rolled_back: 0x6366f1,
+    broadcast: 0x3b82f6,
   };
 
-  const body = {
+  const fields: Array<{ name: string; value: string; inline?: boolean }> = [];
+
+  if (payload.chapterTitle) {
+    fields.push({
+      name: payload.action === 'broadcast' ? 'Channel' : 'Active Chapter',
+      value: payload.chapterTitle,
+      inline: true,
+    });
+  }
+
+  if (typeof payload.wordCount === 'number') {
+    fields.push({
+      name: payload.action === 'broadcast' ? 'Open Suggestions' : 'Total Words',
+      value:
+        payload.action === 'broadcast'
+          ? `${payload.wordCount} thread${payload.wordCount === 1 ? '' : 's'}`
+          : `${payload.wordCount.toLocaleString()} words`,
+      inline: true,
+    });
+  }
+
+  if (typeof payload.revision === 'number') {
+    fields.push({
+      name: 'Revision',
+      value: `v${payload.revision}`,
+      inline: true,
+    });
+  }
+
+  return {
     username: 'Garlea Story Studio',
     embeds: [
       {
         title: `📖 ${payload.storyTitle}`,
         description: `**${payload.userName}** has ${actionVerb} on **${formattedTime}**.`,
-        color: colorMap[payload.action],
-        fields: [
-          ...(payload.chapterTitle
-            ? [{ name: 'Active Chapter', value: payload.chapterTitle, inline: true }]
-            : []),
-          ...(typeof payload.wordCount === 'number'
-            ? [{ name: 'Total Words', value: `${payload.wordCount.toLocaleString()} words`, inline: true }]
-            : []),
-          ...(typeof payload.revision === 'number'
-            ? [{ name: 'Revision', value: `v${payload.revision}`, inline: true }]
-            : []),
-        ],
+        color: colorMap[payload.action] || 0x10b981,
+        fields,
         footer: {
           text: `Garlea Collaborative Engine • ${payload.userEmail || payload.userName}`,
         },
@@ -61,6 +144,17 @@ export async function sendDiscordStoryNotification(
       },
     ],
   };
+}
+
+export async function sendDiscordStoryNotification(
+  payload: DiscordNotificationPayload
+): Promise<{ ok: boolean; error?: string }> {
+  const url = payload.webhookUrl?.trim() || discordEnv.VITE_GARLEA_WEBHOOK_URL;
+  if (!url) {
+    return { ok: false, error: 'No Discord Webhook URL configured.' };
+  }
+
+  const body = createDiscordStoryEmbed(payload);
 
   try {
     const res = await fetch(url, {
@@ -74,7 +168,54 @@ export async function sendDiscordStoryNotification(
       return { ok: false, error: `Discord responded with ${res.status}: ${text}` };
     }
     return { ok: true };
-  } catch (err: any) {
-    return { ok: false, error: err?.message || 'Network error sending Discord webhook.' };
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : 'Network error sending Discord webhook.',
+    };
+  }
+}
+
+export async function sendGarleaPublishWebhook(
+  params:
+    | {
+        storyTitle: string;
+        chapterTitle: string;
+        authorName: string;
+        userEmail?: string;
+        wordCount?: number;
+        revision?: number;
+        action?: 'uploaded' | 'edited' | 'rolled_back';
+      }
+    | string,
+  legacyChapterTitle?: string,
+  legacyAuthorName?: string
+): Promise<void> {
+  const url = discordEnv.VITE_GARLEA_WEBHOOK_URL;
+  if (!url) throw new Error('VITE_GARLEA_WEBHOOK_URL is not configured.');
+
+  const payload: DiscordNotificationPayload =
+    typeof params === 'string'
+      ? {
+          webhookUrl: url,
+          action: 'uploaded',
+          userName: legacyAuthorName || 'Writer',
+          storyTitle: params,
+          chapterTitle: legacyChapterTitle,
+        }
+      : {
+          webhookUrl: url,
+          action: params.action || 'uploaded',
+          userName: params.authorName || 'Writer',
+          userEmail: params.userEmail,
+          storyTitle: params.storyTitle,
+          chapterTitle: params.chapterTitle,
+          wordCount: params.wordCount,
+          revision: params.revision,
+        };
+
+  const res = await sendDiscordStoryNotification(payload);
+  if (!res.ok) {
+    throw new Error(res.error || 'Discord webhook delivery failed.');
   }
 }

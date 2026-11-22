@@ -49,13 +49,15 @@ export async function purgeExpiredVersions(storyId: string): Promise<StoryVersio
   const { db } = getFirebaseInstances();
   if (db) {
     try {
-      const versionsRef = collection(db, 'stories', storyId, 'versions');
-      const snap = await getDocs(query(versionsRef, orderBy('timestamp', 'desc')));
+      const guildId = storyId.split(':')[0];
+      const versionsRef = collection(db, 'servers', guildId, 'versions');
+      const snap = await getDocs(query(versionsRef, orderBy('createdAt', 'desc')));
       const validRemote: StoryVersion[] = [];
       for (const d of snap.docs) {
-        const data = d.data() as StoryVersion;
+        const raw = d.data();
+        const data = fromFirestore(raw, storyId);
         if (data.timestamp < cutoff) {
-          await deleteDoc(doc(db, 'stories', storyId, 'versions', d.id));
+          await deleteDoc(doc(db, 'servers', guildId, 'versions', d.id));
         } else {
           validRemote.push(data);
         }
@@ -73,6 +75,15 @@ export async function purgeExpiredVersions(storyId: string): Promise<StoryVersio
   return validLocal.sort((a, b) => b.timestamp - a.timestamp);
 }
 
+function fromFirestore(raw: any, storyId: string): StoryVersion {
+  return {
+    id: raw.versionId, versionId: raw.versionId, storyId,
+    timestamp: raw.createdAt, authorName: raw.author?.name || 'Writer', authorEmail: '',
+    summary: raw.summary || '', title: raw.payload?.title || 'Story', synopsis: raw.payload?.synopsis || '',
+    chapters: raw.payload?.chapters || [], suggestions: raw.payload?.suggestions || [],
+  };
+}
+
 /**
  * Creates a new version snapshot and enforces the 7-day retention policy.
  */
@@ -82,6 +93,8 @@ export async function createStoryVersionSnapshot(
   summary: string
 ): Promise<StoryVersion[]> {
   const now = Date.now();
+  const guildId = user.discordServerId || 'local';
+  const versionKey = `${guildId}:${story.id}`;
   const versionId = `ver_${now}_${Math.random().toString(36).slice(2, 7)}`;
 
   const snapshot: StoryVersion = {
@@ -100,21 +113,27 @@ export async function createStoryVersionSnapshot(
 
   // Save locally first
   const allLocal = readLocalVersions();
-  const existing = allLocal[story.id] || [];
-  allLocal[story.id] = [snapshot, ...existing];
+  const existing = allLocal[versionKey] || [];
+  allLocal[versionKey] = [snapshot, ...existing];
   writeLocalVersions(allLocal);
 
   // Save to Firestore subcollection if connected
   const { db } = getFirebaseInstances();
   if (db && !user.isDemo) {
     try {
-      await setDoc(doc(db, 'stories', story.id, 'versions', versionId), snapshot);
+      await setDoc(doc(db, 'servers', guildId, 'versions', versionId), {
+        versionId,
+        createdAt: now,
+        author: { id: user.uid, name: user.displayName },
+        summary,
+        payload: { title: story.title, synopsis: story.synopsis, chapters: story.chapters, suggestions: story.suggestions || [] },
+      });
     } catch (err) {
       console.warn('Firestore version snapshot write warning:', err);
     }
   }
 
-  return purgeExpiredVersions(story.id);
+  return purgeExpiredVersions(versionKey);
 }
 
 export async function getStoryVersions(storyId: string): Promise<StoryVersion[]> {

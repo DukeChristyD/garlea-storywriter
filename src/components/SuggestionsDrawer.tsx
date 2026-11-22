@@ -15,6 +15,7 @@ import { Chapter, StorySuggestion, UserProfile } from '../types/story';
 
 interface SuggestionsDrawerProps {
   isOpen: boolean;
+  isAnyDrawerOpen?: boolean;
   onClose: () => void;
   onOpen: () => void;
   suggestions: StorySuggestion[];
@@ -22,6 +23,7 @@ interface SuggestionsDrawerProps {
   activeChapterId: string;
   currentUser: UserProfile;
   initialQuote?: string;
+  initialLineIdx?: number;
   onClearInitialQuote?: () => void;
   onAddSuggestion: (sug: StorySuggestion) => void;
   onToggleStatus: (id: string) => void;
@@ -32,6 +34,7 @@ interface SuggestionsDrawerProps {
 
 export const SuggestionsDrawer: React.FC<SuggestionsDrawerProps> = ({
   isOpen,
+  isAnyDrawerOpen = false,
   onClose,
   onOpen,
   suggestions,
@@ -39,6 +42,7 @@ export const SuggestionsDrawer: React.FC<SuggestionsDrawerProps> = ({
   activeChapterId,
   currentUser,
   initialQuote = '',
+  initialLineIdx,
   onClearInitialQuote,
   onAddSuggestion,
   onToggleStatus,
@@ -48,6 +52,7 @@ export const SuggestionsDrawer: React.FC<SuggestionsDrawerProps> = ({
 }) => {
   const [text, setText] = useState('');
   const [attachedQuote, setAttachedQuote] = useState(initialQuote);
+  const [attachedLineIdx, setAttachedLineIdx] = useState<number | undefined>(initialLineIdx);
   const [targetChapterId, setTargetChapterId] = useState<string>(activeChapterId);
 
   useEffect(() => {
@@ -55,6 +60,10 @@ export const SuggestionsDrawer: React.FC<SuggestionsDrawerProps> = ({
       setAttachedQuote(initialQuote);
     }
   }, [initialQuote]);
+
+  useEffect(() => {
+    setAttachedLineIdx(initialLineIdx);
+  }, [initialLineIdx]);
 
   useEffect(() => {
     if (activeChapterId) {
@@ -77,19 +86,22 @@ export const SuggestionsDrawer: React.FC<SuggestionsDrawerProps> = ({
       status: 'open',
       createdAt: Date.now(),
       selectedText: attachedQuote ? attachedQuote.trim() : undefined,
+      lineIdx: attachedLineIdx,
     };
 
     onAddSuggestion(sug);
     setText('');
     setAttachedQuote('');
+    setAttachedLineIdx(undefined);
     onClearInitialQuote?.();
   };
 
   const openList = suggestions.filter((s) => s.status === 'open');
   const resolvedList = suggestions.filter((s) => s.status === 'resolved');
 
-  // When collapsed: render sleek slim edge toggle on the right (below Characters) — calls onOpen to expand
+  // When collapsed: render sleek slim edge toggle on the right (hidden if any side panel is open)
   if (!isOpen) {
+    if (isAnyDrawerOpen) return null;
     return (
       <div className="absolute right-0 top-[58%] -translate-y-1/2 z-30">
         <button
@@ -189,7 +201,7 @@ export const SuggestionsDrawer: React.FC<SuggestionsDrawerProps> = ({
           className="w-full py-2 rounded-xl bg-sky-500 hover:bg-sky-600 text-white text-xs font-semibold flex items-center justify-center gap-1.5 shadow-sm transition-colors"
         >
           <Send className="w-3.5 h-3.5" />
-          <span>Post Suggestion</span>
+          <span>Comment</span>
         </button>
       </form>
 
@@ -207,11 +219,10 @@ export const SuggestionsDrawer: React.FC<SuggestionsDrawerProps> = ({
                 return (
                   <div
                     key={sug.id}
-                    className={`p-3 rounded-2xl border transition-all duration-200 group ${
-                      isFocused
-                        ? 'bg-amber-50/80 dark:bg-amber-500/15 border-amber-400 dark:border-amber-500 ring-2 ring-amber-400/30'
-                        : 'bg-white dark:bg-[#28292d] border-gray-200/80 dark:border-gray-700/80 shadow-sm hover:border-gray-300'
-                    }`}
+                    className={`p-3 rounded-2xl border transition-all duration-200 group ${isFocused
+                      ? 'bg-amber-50/80 dark:bg-amber-500/15 border-amber-400 dark:border-amber-500 ring-2 ring-amber-400/30'
+                      : 'bg-white dark:bg-[#28292d] border-gray-200/80 dark:border-gray-700/80 shadow-sm hover:border-gray-300'
+                      }`}
                   >
                     <div className="flex items-start gap-2.5">
                       <button
@@ -312,11 +323,7 @@ export const SuggestionsDrawer: React.FC<SuggestionsDrawerProps> = ({
         <button
           type="button"
           onClick={() => {
-            if (onAnnounceSuggestions) {
-              onAnnounceSuggestions();
-            } else {
-              alert(`Announcing ${openList.length} suggestions to Discord/collaborators...`);
-            }
+            onAnnounceSuggestions?.();
           }}
           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 text-xs font-semibold border border-amber-500/25 transition-colors shadow-sm"
           title="Announce open suggestions to Discord or collaborators"

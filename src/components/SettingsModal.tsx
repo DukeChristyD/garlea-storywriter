@@ -152,15 +152,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <label className="block text-xs font-bold uppercase tracking-wider text-[#5f6368] dark:text-[#9aa0a6] mb-2">
                   Active Story Card Accent
                 </label>
-                <div className="flex items-center gap-3">
+                <div className="flex items-center gap-2 flex-wrap">
                   {(
                     [
                       ['default', 'Neutral', 'bg-gray-400'],
                       ['amber', 'Amber', 'bg-amber-500'],
+                      ['orange', 'Orange', 'bg-orange-500'],
                       ['emerald', 'Emerald', 'bg-emerald-500'],
+                      ['teal', 'Teal', 'bg-teal-500'],
+                      ['cyan', 'Cyan', 'bg-cyan-500'],
                       ['sky', 'Sky', 'bg-sky-500'],
+                      ['indigo', 'Indigo', 'bg-indigo-500'],
                       ['violet', 'Violet', 'bg-violet-500'],
+                      ['fuchsia', 'Fuchsia', 'bg-fuchsia-500'],
                       ['rose', 'Rose', 'bg-rose-500'],
+                      ['pink', 'Pink', 'bg-pink-500'],
                     ] as const
                   ).map(([id, label, bg]) => (
                     <button

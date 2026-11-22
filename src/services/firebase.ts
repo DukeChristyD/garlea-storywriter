@@ -1,4 +1,4 @@
-import { initializeApp, getApps, deleteApp, FirebaseApp } from 'firebase/app';
+import { initializeApp, getApps, FirebaseApp } from 'firebase/app';
 import {
   getAuth,
   GoogleAuthProvider,
@@ -46,12 +46,7 @@ export async function initFirebase(customConfig?: FirebaseCustomConfig): Promise
   }
 
   try {
-    if (getApps().length > 0) {
-      for (const existing of getApps()) {
-        await deleteApp(existing);
-      }
-    }
-    appInstance = initializeApp(cfg);
+    appInstance = getApps().length ? getApps()[0] : initializeApp(cfg);
     authInstance = getAuth(appInstance);
     dbInstance = getFirestore(appInstance);
     return { auth: authInstance, db: dbInstance };
@@ -59,6 +54,13 @@ export async function initFirebase(customConfig?: FirebaseCustomConfig): Promise
     console.error('Firebase initialization failed:', err);
     return { auth: null, db: null };
   }
+}
+
+export async function signInAnonymouslyWithFirebase() {
+  if (!authInstance) await initFirebase();
+  if (!authInstance) throw new Error('Firebase is not configured. Check the VITE_FIREBASE_* environment variables.');
+  const { signInAnonymously } = await import('firebase/auth');
+  return signInAnonymously(authInstance);
 }
 
 export function getFirebaseInstances() {

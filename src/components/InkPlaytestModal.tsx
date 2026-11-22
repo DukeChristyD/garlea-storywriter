@@ -232,37 +232,42 @@ export const InkPlaytestModal: React.FC<InkPlaytestModalProps> = ({
       </main>
 
       {/* Bottom-Anchored Interactive Choices */}
-      <footer className={`w-full border-t py-6 px-6 sm:px-12 flex-shrink-0 transition-colors ${currentStyle.border}`}>
-        <div className="w-full max-w-2xl sm:max-w-3xl mx-auto space-y-3">
+      <footer className={`w-full border-t py-3.5 sm:py-4 px-6 sm:px-10 flex-shrink-0 transition-colors ${currentStyle.border}`}>
+        <div className="w-full max-w-xl sm:max-w-2xl mx-auto space-y-2">
           {activeNode && !activeNode.isEnd && activeNode.choices.length > 0 ? (
-            <div className="space-y-2.5">
-              <div className="text-xs uppercase font-sans tracking-widest opacity-60 text-center mb-1">
+            <div className="space-y-2">
+              <div className="text-[11px] uppercase font-sans tracking-widest opacity-60 text-center mb-1 font-medium">
                 Choose how to proceed:
               </div>
               {activeNode.choices.map((choice, idx) => (
                 <button
                   key={idx}
                   onClick={() => handleChoose(choice.text, choice.target)}
-                  className={`w-full text-left px-5 py-4 rounded-2xl border transition-all duration-200 flex items-center justify-between group shadow-sm hover:shadow-md hover:-translate-y-0.5 ${currentStyle.choice}`}
+                  className={`w-full text-left px-3.5 py-2.5 rounded-xl border transition-all duration-150 flex items-center justify-between group shadow-sm hover:shadow hover:-translate-y-0.5 ${currentStyle.choice}`}
                 >
-                  <span className="font-serif text-base sm:text-lg font-medium pr-4">
-                    {choice.text}
-                  </span>
-                  <ChevronRight className="w-5 h-5 flex-shrink-0 opacity-70 group-hover:opacity-100 group-hover:translate-x-1 transition-all" />
+                  <div className="flex items-center gap-2.5 min-w-0 pr-3">
+                    <span className="w-5 h-5 rounded-md flex items-center justify-center text-[10px] font-sans font-semibold opacity-60 bg-black/5 dark:bg-white/10 flex-shrink-0">
+                      {idx + 1}
+                    </span>
+                    <span className="font-serif text-xs sm:text-sm font-medium truncate">
+                      {choice.text}
+                    </span>
+                  </div>
+                  <ChevronRight className="w-4 h-4 flex-shrink-0 opacity-60 group-hover:opacity-100 group-hover:translate-x-0.5 transition-all" />
                 </button>
               ))}
             </div>
           ) : (
-            <div className="text-center py-4 space-y-3">
-              <div className="inline-block px-5 py-2 rounded-full bg-black/5 dark:bg-white/10 text-xs font-serif font-semibold opacity-75">
+            <div className="text-center py-2.5 space-y-2">
+              <div className="inline-block px-4 py-1.5 rounded-full bg-black/5 dark:bg-white/10 text-xs font-serif font-semibold opacity-75">
                 — End of Branch Path —
               </div>
               <div>
                 <button
                   onClick={handleRestart}
-                  className="inline-flex items-center gap-2 px-5 py-2 rounded-full bg-amber-500 hover:bg-amber-600 text-white text-xs font-semibold shadow-sm transition-colors"
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-amber-500 hover:bg-amber-600 text-white text-xs font-semibold shadow-sm transition-colors"
                 >
-                  <RotateCcw className="w-3.5 h-3.5" />
+                  <RotateCcw className="w-3 h-3" />
                   <span>Start from Beginning</span>
                 </button>
               </div>
