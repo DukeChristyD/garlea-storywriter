@@ -10,6 +10,7 @@ import {
 } from 'firebase/firestore';
 import { AppSettings, Story } from '../types/story';
 import { getEnvFirebaseConfig, getFirebaseInstances } from './firebase';
+import { stripUndefined } from './firestoreUtils';
 
 const STORIES_KEY = 'garlea_stories_v1';
 const SETTINGS_KEY = 'garlea_settings_v1';
@@ -84,7 +85,7 @@ export function saveLocalStories(stories: Story[]): void {
 export async function syncStoryToCloud(story: Story): Promise<void> {
   const { db } = getFirebaseInstances();
   if (!db) return;
-  await setDoc(doc(db, 'stories', story.id), story, { merge: true });
+  await setDoc(doc(db, 'stories', story.id), stripUndefined(story), { merge: true });
 }
 
 export async function fetchSingleStoryFromCloud(storyId: string): Promise<Story | null> {

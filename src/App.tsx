@@ -110,7 +110,8 @@ export function App() {
   const [versions, setVersions] = useState<StoryVersion[]>([]);
   const [remoteConflictStory, setRemoteConflictStory] = useState<Story | null>(null);
   const [isSaving, setIsSaving] = useState(false);
-  const [cloudSaveStatus, setCloudSaveStatus] = useState<'saved' | 'local' | 'saving' | 'error'>('saved');
+  const [draftDirtyIds, setDraftDirtyIds] = useState<string[]>([]);
+  const [cloudSaveStates, setCloudSaveStates] = useState<Record<string, 'saving' | 'error'>>({});
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
 
   // Confirmation Modals State
@@ -235,6 +236,9 @@ export function App() {
   }, [user]);
 
   const activeStory = stories.find((s) => s.id === activeStoryId) || stories[0] || null;
+  const activeDraftDirty = Boolean(activeStory && draftDirtyIds.includes(activeStory.id));
+  const activeIsSaving = Boolean(activeStory && cloudSaveStates[activeStory.id] === 'saving');
+  const activeSaveFailed = Boolean(activeStory && cloudSaveStates[activeStory.id] === 'error');
   activeStoryRef.current = activeStory;
   unsavedRef.current = hasUnsavedChanges;
 
@@ -315,33 +319,38 @@ export function App() {
       return next;
     });
     setHasUnsavedChanges(true);
-    setCloudSaveStatus('local');
+    setCloudSaveStates((states) => { const next = { ...states }; delete next[updatedStory.id]; return next; });
+    setDraftDirtyIds((ids) => ids.includes(updatedStory.id) ? ids : [...ids, updatedStory.id]);
     if (user && immediateCloudSync) {
-      setCloudSaveStatus('saving');
+      setCloudSaveStates((states) => ({ ...states, [updatedStory.id]: 'saving' }));
       void syncStoryToCloud(updatedStory).then(() => {
         if (activeStoryRef.current?.id === updatedStory.id && activeStoryRef.current.updatedAt === updatedStory.updatedAt) {
-          setCloudSaveStatus('saved');
+          setCloudSaveStates((states) => { const next = { ...states }; delete next[updatedStory.id]; return next; });
           setHasUnsavedChanges(false);
+          setDraftDirtyIds((ids) => ids.filter((id) => id !== updatedStory.id));
         } else {
-          setCloudSaveStatus('local');
+          setCloudSaveStates((states) => { const next = { ...states }; delete next[updatedStory.id]; return next; });
         }
       }).catch((error) => {
         console.error('Story sync failed:', error);
-        setCloudSaveStatus('error');
+        setCloudSaveStates((states) => ({ ...states, [updatedStory.id]: 'error' }));
       });
     }
   };
 
   const handleSaveDraft = async () => {
     if (!activeStory || !user) return;
-    setCloudSaveStatus('saving');
+    const storyToSave = activeStory;
+    const storyId = storyToSave.id;
+    setCloudSaveStates((states) => ({ ...states, [storyId]: 'saving' }));
     try {
-      await syncStoryToCloud(activeStory);
-      setCloudSaveStatus('saved');
+      await syncStoryToCloud(storyToSave);
+      setCloudSaveStates((states) => { const next = { ...states }; delete next[storyId]; return next; });
       setHasUnsavedChanges(false);
-      showToast('Draft saved to Firebase. It was not published.');
+      setDraftDirtyIds((current) => current.filter((id) => id !== storyId));
+      showToast(`“${storyToSave.title}” draft saved to Firebase. Nothing was published.`);
     } catch (error) {
-      setCloudSaveStatus('error');
+      setCloudSaveStates((states) => ({ ...states, [storyId]: 'error' }));
       showToast(`Draft remains on this device. Firebase save failed: ${error instanceof Error ? error.message : 'network error'}`, 'warning');
     }
   };
@@ -507,7 +516,8 @@ The story continues.
       });
 
       await syncStoryToCloud(updatedStory);
-      setCloudSaveStatus('saved');
+      setCloudSaveStates((states) => { const next = { ...states }; delete next[updatedStory.id]; return next; });
+      setDraftDirtyIds((ids) => ids.filter((id) => id !== updatedStory.id));
       const updatedVersions = await createStoryVersionSnapshot(
         updatedStory,
         user,
@@ -731,11 +741,21 @@ Continue your story...
   };
 
   const handleUpdateStoryMetaAndColor = (storyId: string, title: string, color: StoryAccentColor) => {
+    if (!user) return;
     setStories((prev) => {
-      const next = prev.map((s) => (s.id === storyId ? { ...s, title, accentColor: color } : s));
+      const next = prev.map((s) => s.id === storyId ? {
+        ...s,
+        title,
+        accentColor: color,
+        updatedAt: Date.now(),
+        lastEditedBy: { uid: user.uid, name: user.displayName, email: user.email },
+      } : s);
       saveLocalStories(next);
       return next;
     });
+    setDraftDirtyIds((ids) => ids.includes(storyId) ? ids : [...ids, storyId]);
+    setCloudSaveStates((states) => { const next = { ...states }; delete next[storyId]; return next; });
+    setHasUnsavedChanges(true);
     showToast('Story updated!', 'success');
   };
 
@@ -919,10 +939,10 @@ Continue your story...
             {/* Publish Button with paper airplane icon */}
             {activeStory && (
               <div className="flex items-center gap-2">
-                <span className={`hidden md:inline text-[11px] ${cloudSaveStatus === 'error' ? 'text-rose-500' : 'text-[#5f6368] dark:text-[#9aa0a6]'}`}>
-                  {cloudSaveStatus === 'saving' ? 'Saving…' : cloudSaveStatus === 'local' ? 'Draft on this device' : cloudSaveStatus === 'error' ? 'Cloud save failed' : <><Check className="inline w-3 h-3 text-emerald-500" /> Saved</>}
+                <span className={`hidden md:inline text-[11px] ${activeSaveFailed ? 'text-rose-500' : 'text-[#5f6368] dark:text-[#9aa0a6]'}`}>
+                  {activeIsSaving ? 'Saving…' : activeSaveFailed ? 'Cloud save failed' : activeDraftDirty ? 'Draft on this device' : <><Check className="inline w-3 h-3 text-emerald-500" /> Saved</>}
                 </span>
-                <button type="button" onClick={handleSaveDraft} disabled={cloudSaveStatus === 'saving'} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-gray-200 dark:border-gray-700 hover:border-violet-400 text-xs font-semibold disabled:opacity-50" title="Save draft to Firebase without publishing">
+                <button type="button" onClick={handleSaveDraft} disabled={activeIsSaving} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-gray-200 dark:border-gray-700 hover:border-violet-400 text-xs font-semibold disabled:opacity-50" title={`Save “${activeStory.title}” draft to Firebase without publishing`}>
                   <Save className="w-3.5 h-3.5" /><span>Save</span>
                 </button>
               </div>
@@ -953,7 +973,7 @@ Continue your story...
                   settings={settings}
                   isFullscreen={isFullscreen}
                   isSaving={isSaving}
-                  hasUnsavedChanges={hasUnsavedChanges}
+                  hasUnsavedChanges={activeDraftDirty}
                   viewMode={viewMode}
                   charactersOpen={charactersOpen}
                   onToggleFullscreen={toggleFullscreen}
@@ -1109,7 +1129,7 @@ Continue your story...
           onConfirm={async () => {
             setPublishModalOpen(false);
             const action =
-              activeStory.revision === 1 && hasUnsavedChanges ? 'uploaded' : 'edited';
+              activeStory.revision === 1 && activeDraftDirty ? 'uploaded' : 'edited';
             await handleSaveAndSync(action);
           }}
           variant="publish"

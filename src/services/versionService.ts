@@ -1,6 +1,7 @@
 import { collection, doc, getDocs, setDoc, deleteDoc, query, where } from 'firebase/firestore';
 import { Story, StoryVersion, UserProfile } from '../types/story';
 import { getFirebaseInstances } from './firebase';
+import { stripUndefined } from './firestoreUtils';
 
 export const ONE_WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 const LOCAL_VERSIONS_KEY = 'garlea_story_versions_v1';
@@ -79,7 +80,7 @@ export async function createStoryVersionSnapshot(story: Story, user: UserProfile
 
   const { db } = getFirebaseInstances();
   if (db && user.discordServerId) {
-    await setDoc(doc(db, 'servers', guildId, 'versions', versionId), {
+    await setDoc(doc(db, 'servers', guildId, 'versions', versionId), stripUndefined({
       versionId, storyId: story.id, createdAt,
       author: { id: user.uid, name: user.displayName, email: user.email },
       summary,
@@ -87,7 +88,7 @@ export async function createStoryVersionSnapshot(story: Story, user: UserProfile
         title: story.title, synopsis: story.synopsis,
         chapters: story.chapters, characters: story.characters || [], suggestions: story.suggestions || [],
       },
-    });
+    }));
   }
   return purgeExpiredVersions(versionKey);
 }
