@@ -266,7 +266,7 @@ export const SuggestionsDrawer: React.FC<SuggestionsDrawerProps> = ({
                           </div>
                         )}
 
-                        <p className="mt-1.5 text-xs leading-relaxed text-[#202124] dark:text-[#e8eaed]">
+                        <p className="mt-1.5 text-xs leading-relaxed text-[#202124] dark:text-[#e8eaed] break-words [overflow-wrap:anywhere]">
                           {sug.text}
                         </p>
 
@@ -314,7 +314,7 @@ export const SuggestionsDrawer: React.FC<SuggestionsDrawerProps> = ({
                           &ldquo;{sug.selectedText}&rdquo;
                         </p>
                       )}
-                      <p className="text-xs line-through text-[#5f6368] dark:text-[#9aa0a6]">
+                      <p className="text-xs line-through text-[#5f6368] dark:text-[#9aa0a6] break-words [overflow-wrap:anywhere]">
                         {sug.text}
                       </p>
                       <span className="text-[10px] text-[#5f6368]">by {sug.authorName}</span>

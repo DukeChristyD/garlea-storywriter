@@ -206,14 +206,14 @@ export const CharactersDrawer: React.FC<CharactersDrawerProps> = ({
                 </div>
 
                 {ch.persona && (
-                  <div className="mt-2 text-[11px] font-medium text-amber-700 dark:text-amber-300 bg-amber-500/10 px-2 py-1 rounded-lg">
+                  <div className="mt-2 text-[11px] font-medium text-amber-700 dark:text-amber-300 bg-amber-500/10 px-2 py-1 rounded-lg break-words [overflow-wrap:anywhere]">
                     <span className="font-semibold">Persona: </span>
                     {ch.persona}
                   </div>
                 )}
 
                 {ch.bio && (
-                  <p className="mt-1.5 text-xs text-[#5f6368] dark:text-[#9aa0a6] leading-relaxed">
+                  <p className="mt-1.5 text-xs text-[#5f6368] dark:text-[#9aa0a6] leading-relaxed break-words [overflow-wrap:anywhere]">
                     {ch.bio}
                   </p>
                 )}
