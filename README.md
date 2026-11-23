@@ -26,6 +26,9 @@
    - Smoothly enters and exits distraction-free fullscreen writing mode. *(Note: Modern operating systems reserve `Alt + Tab` at the kernel level for window switching; Garlea listens for `Alt + Tab` where permitted and provides `Alt + Enter`, `F11`, and a header Fullscreen toggle for instant one-step activation.)*
 10. **Custom API & Settings Studio**:
     - Configure Firebase credentials, Discord Webhooks, Custom AI/External API endpoints, typography (Sans, Serif, Mono), font size, and story card accents directly inside Settings.
+11. **Realtime Chapter Collaboration**:
+     - Active chapters use Yjs document merging for concurrent edits and batched Firestore snapshots.
+     - Collaborators are shown as live presence avatars in the top workspace bar.
 
 ---
 

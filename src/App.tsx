@@ -64,6 +64,14 @@ import { InkPlaytestModal } from './components/InkPlaytestModal';
 import { FlowchartExportModal } from './components/FlowchartExportModal';
 import { SettingsModal } from './components/SettingsModal';
 import { ConfirmationModal } from './components/ConfirmationModal';
+import {
+  ChapterCollaboration,
+  CollaboratorPresence,
+  createPresenceSessionId,
+  removeCollaboratorPresence,
+  setCollaboratorPresence,
+  subscribeToCollaboratorPresence,
+} from './services/collaborationService';
 
 export function App() {
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
@@ -113,6 +121,9 @@ export function App() {
   const [draftDirtyIds, setDraftDirtyIds] = useState<string[]>([]);
   const [cloudSaveStates, setCloudSaveStates] = useState<Record<string, 'saving' | 'error'>>({});
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+  const [collaborators, setCollaborators] = useState<CollaboratorPresence[]>([]);
+  const collaborationRef = useRef<ChapterCollaboration | null>(null);
+  const presenceSessionRef = useRef(createPresenceSessionId());
 
   // Confirmation Modals State
   const [publishModalOpen, setPublishModalOpen] = useState(false);
@@ -246,6 +257,66 @@ export function App() {
     activeStory?.chapters.find((c) => c.id === activeChapterId) ||
     activeStory?.chapters[0] ||
     null;
+
+  useEffect(() => {
+    if (!user || !activeStory || !activeChapter) {
+      setCollaborators([]);
+      return;
+    }
+
+    const storyId = activeStory.id;
+    const chapterId = activeChapter.id;
+    const sessionId = presenceSessionRef.current;
+
+    const collaboration = new ChapterCollaboration({
+      storyId,
+      chapterId,
+      initialContent: activeChapter.content,
+      onContentChange: (content) => {
+        setStories((previous) => {
+          let changed = false;
+          const next = previous.map((story) => {
+            if (story.id !== storyId) return story;
+            const nextChapters = story.chapters.map((chapter) => {
+              if (chapter.id !== chapterId || chapter.content === content) return chapter;
+              changed = true;
+              return {
+                ...chapter,
+                content,
+                updatedAt: Date.now(),
+                updatedBy: user.displayName || 'Writer',
+              };
+            });
+            return changed ? { ...story, chapters: nextChapters } : story;
+          });
+          if (changed) saveLocalStories(next);
+          return changed ? next : previous;
+        });
+        setHasUnsavedChanges(true);
+        setDraftDirtyIds((ids) => ids.includes(storyId) ? ids : [...ids, storyId]);
+      },
+    });
+    collaborationRef.current = collaboration;
+
+    const unsubscribePresence = subscribeToCollaboratorPresence(
+      storyId,
+      setCollaborators,
+      (error) => console.error('Collaborator presence sync failed:', error)
+    );
+
+    void setCollaboratorPresence(storyId, chapterId, user, sessionId);
+    const heartbeat = window.setInterval(() => {
+      void setCollaboratorPresence(storyId, chapterId, user, sessionId);
+    }, 20_000);
+
+    return () => {
+      window.clearInterval(heartbeat);
+      unsubscribePresence();
+      void removeCollaboratorPresence(storyId, sessionId);
+      collaboration.destroy();
+      collaborationRef.current = null;
+    };
+  }, [user, activeStory?.id, activeChapter?.id]);
 
   // Fullscreen Toggle
   const toggleFullscreen = useCallback(async () => {
@@ -895,6 +966,32 @@ Continue your story...
 
           {/* Right: History | Theme Toggle | Fullscreen Toggle | Publish Button */}
           <div className="flex items-center gap-2">
+            {activeStory && collaborators.filter((person) => person.uid !== user?.uid).length > 0 && (
+              <div className="flex items-center" title="Collaborators currently in this story">
+                {collaborators
+                  .filter((person) => person.uid !== user?.uid)
+                  .slice(0, 4)
+                  .map((person) => (
+                    <div
+                      key={person.sessionId}
+                      className="-ml-1 first:ml-0 w-7 h-7 rounded-full border-2 border-white dark:border-[#202124] bg-violet-100 dark:bg-violet-950 text-violet-700 dark:text-violet-300 flex items-center justify-center text-[10px] font-bold"
+                      title={`${person.name} is editing`}
+                    >
+                      {person.photoURL ? (
+                        <img
+                          src={person.photoURL}
+                          alt=""
+                          className="w-full h-full rounded-full object-cover"
+                          referrerPolicy="no-referrer"
+                        />
+                      ) : (
+                        person.name.charAt(0).toUpperCase()
+                      )}
+                    </div>
+                  ))}
+              </div>
+            )}
+
             {/* 7-Day Version History */}
             <button
               onClick={handleOpenHistory}
@@ -980,21 +1077,25 @@ Continue your story...
                   onUpdateStoryMeta={(title, synopsis) =>
                     updateStoryInState((s) => ({ ...s, title, synopsis }))
                   }
-                  onUpdateChapterContent={(content) =>
-                    updateStoryInState((s) => ({
-                      ...s,
-                      chapters: s.chapters.map((c) =>
-                        c.id === activeChapter.id
-                          ? {
-                            ...c,
-                            content,
-                            updatedAt: Date.now(),
-                            updatedBy: user.displayName || 'Writer',
-                          }
-                          : c
-                      ),
-                    }))
-                  }
+                  onUpdateChapterContent={(content) => {
+                    if (collaborationRef.current) {
+                      collaborationRef.current.setText(content);
+                    } else {
+                      updateStoryInState((s) => ({
+                        ...s,
+                        chapters: s.chapters.map((c) =>
+                          c.id === activeChapter.id
+                            ? {
+                              ...c,
+                              content,
+                              updatedAt: Date.now(),
+                              updatedBy: user.displayName || 'Writer',
+                            }
+                            : c
+                        ),
+                      }));
+                    }
+                  }}
                   onOpenCharacters={() => {
                     setCharactersOpen(true);
                     setSuggestionsOpen(false);
