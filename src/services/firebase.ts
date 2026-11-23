@@ -9,11 +9,16 @@ import {
   getFirestore,
   Firestore,
 } from 'firebase/firestore';
+import {
+  getDatabase,
+  Database,
+} from 'firebase/database';
 import { FirebaseCustomConfig, UserProfile } from '../types/story';
 
 let appInstance: FirebaseApp | null = null;
 let authInstance: Auth | null = null;
 let dbInstance: Firestore | null = null;
+let realtimeDbInstance: Database | null = null;
 
 export function getEnvFirebaseConfig(): FirebaseCustomConfig {
   return {
@@ -23,6 +28,7 @@ export function getEnvFirebaseConfig(): FirebaseCustomConfig {
     storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || '',
     messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '',
     appId: import.meta.env.VITE_FIREBASE_APP_ID || '',
+    databaseURL: import.meta.env.VITE_FIREBASE_DATABASE_URL || '',
   };
 }
 
@@ -34,23 +40,25 @@ export function isFirebaseConfigured(config?: FirebaseCustomConfig): boolean {
 export async function initFirebase(customConfig?: FirebaseCustomConfig): Promise<{
   auth: Auth | null;
   db: Firestore | null;
+  realtimeDb: Database | null;
 }> {
   const cfg = customConfig && isFirebaseConfigured(customConfig)
     ? customConfig
     : getEnvFirebaseConfig();
 
   if (!isFirebaseConfigured(cfg)) {
-    return { auth: null, db: null };
+    return { auth: null, db: null, realtimeDb: null };
   }
 
   try {
     appInstance = getApps().length ? getApps()[0] : initializeApp(cfg);
     authInstance = getAuth(appInstance);
     dbInstance = getFirestore(appInstance);
-    return { auth: authInstance, db: dbInstance };
+    realtimeDbInstance = cfg.databaseURL ? getDatabase(appInstance, cfg.databaseURL) : getDatabase(appInstance);
+    return { auth: authInstance, db: dbInstance, realtimeDb: realtimeDbInstance };
   } catch (err) {
     console.error('Firebase initialization failed:', err);
-    return { auth: null, db: null };
+    return { auth: null, db: null, realtimeDb: null };
   }
 }
 
@@ -62,7 +70,7 @@ export async function signInAnonymouslyWithFirebase() {
 }
 
 export function getFirebaseInstances() {
-  return { app: appInstance, auth: authInstance, db: dbInstance };
+  return { app: appInstance, auth: authInstance, db: dbInstance, realtimeDb: realtimeDbInstance };
 }
 
 export async function signOutCurrentUser(): Promise<void> {

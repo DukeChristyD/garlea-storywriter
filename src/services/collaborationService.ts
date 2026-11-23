@@ -1,11 +1,20 @@
 import {
-  collection,
-  deleteDoc,
   doc,
   onSnapshot,
   setDoc,
-  Timestamp,
 } from 'firebase/firestore';
+import {
+  child,
+  get,
+  onChildAdded,
+  onDisconnect,
+  onValue,
+  push,
+  ref,
+  remove,
+  set,
+  update,
+} from 'firebase/database';
 import * as Y from 'yjs';
 import { UserProfile } from '../types/story';
 import { getFirebaseInstances } from './firebase';
@@ -18,6 +27,11 @@ export interface CollaboratorPresence {
   updatedAt: number;
   sessionId: string;
   cursorOffset?: number;
+  pointerX?: number;
+  pointerY?: number;
+  isEditing?: boolean;
+  activeLineIdx?: number;
+  pointerVisible?: boolean;
 }
 
 interface ChapterCollaborationOptions {
@@ -33,17 +47,23 @@ export class ChapterCollaboration {
   private saveTimer: number | null = null;
   private stopped = false;
   private unsubscribeRemote: (() => void) | null = null;
+  private unsubscribeRealtimeUpdates: (() => void) | null = null;
+  private unsubscribeRealtimeSnapshot: (() => void) | null = null;
+  private applyingRemoteUpdate = false;
+  private relayRef: ReturnType<typeof ref> | null = null;
   private initialized = false;
 
   constructor(private options: ChapterCollaborationOptions) {
     this.text = this.doc.getText('content');
-    this.text.observe(() => {
+    this.doc.on('update', (updateBytes: Uint8Array, origin: unknown) => {
       if (this.stopped) return;
       options.onContentChange(this.text.toString());
+      if (origin !== 'remote') this.publishRealtimeUpdate(updateBytes);
       this.scheduleSnapshot();
     });
 
     this.subscribeToRemoteSnapshot();
+    this.subscribeToRealtimeUpdates();
   }
 
   setText(content: string): void {
@@ -88,7 +108,7 @@ export class ChapterCollaboration {
         if (snapshot.exists()) {
           const state = snapshot.data().yjsState;
           if (state instanceof Uint8Array && state.length > 0) {
-            Y.applyUpdate(this.doc, state);
+            Y.applyUpdate(this.doc, state, 'remote');
           }
         } else if (!this.initialized && this.options.initialContent) {
           this.doc.transact(() => this.text.insert(0, this.options.initialContent));
@@ -98,6 +118,43 @@ export class ChapterCollaboration {
       },
       (error) => console.error('Collaborative chapter snapshot sync failed:', error)
     );
+  }
+
+  private subscribeToRealtimeUpdates(): void {
+    const { realtimeDb } = getFirebaseInstances();
+    if (!realtimeDb) return;
+
+    this.relayRef = ref(
+      realtimeDb,
+      `collaboration/${this.options.storyId}/${this.options.chapterId}/updates`
+    );
+    this.unsubscribeRealtimeUpdates = onChildAdded(
+      this.relayRef,
+      (updateSnapshot) => {
+        if (this.stopped) return;
+        const encoded = updateSnapshot.val()?.update;
+        if (typeof encoded !== 'string') return;
+        try {
+          const updateBytes = decodeBase64Update(encoded);
+          this.applyingRemoteUpdate = true;
+          Y.applyUpdate(this.doc, updateBytes, 'remote');
+          this.applyingRemoteUpdate = false;
+        } catch (error) {
+          this.applyingRemoteUpdate = false;
+          console.error('Could not apply realtime Yjs update:', error);
+        }
+      }
+    );
+  }
+
+  private publishRealtimeUpdate(updateBytes: Uint8Array): void {
+    if (!this.relayRef) return;
+    void push(this.relayRef, {
+      update: encodeBase64Update(updateBytes),
+      timestamp: Date.now(),
+    }).catch((error) => {
+      console.error('Realtime Yjs update failed:', error);
+    });
   }
 
   private scheduleSnapshot(): void {
@@ -133,6 +190,7 @@ export class ChapterCollaboration {
     }
     void this.saveSnapshot();
     this.unsubscribeRemote?.();
+    this.unsubscribeRealtimeUpdates?.();
     this.doc.destroy();
   }
 }
@@ -146,33 +204,41 @@ export async function setCollaboratorPresence(
   chapterId: string,
   user: UserProfile,
   sessionId: string,
-  cursorOffset = 0
+  cursorOffset = 0,
+  pointerX = 0,
+  pointerY = 0,
+  isEditing = false,
+  activeLineIdx = 0,
+  pointerVisible = true
 ): Promise<void> {
-  const { db } = getFirebaseInstances();
-  if (!db) return;
+  const { realtimeDb } = getFirebaseInstances();
+  if (!realtimeDb) return;
 
-  await setDoc(
-    doc(db, 'stories', storyId, 'presence', sessionId),
-    {
-      uid: user.uid,
-      name: user.displayName || 'Writer',
-      photoURL: user.photoURL || '',
-      chapterId,
-      sessionId,
-      cursorOffset,
-      updatedAt: Timestamp.now(),
-    },
-    { merge: true }
-  );
+  const presenceRef = ref(realtimeDb, `presence/${storyId}/${sessionId}`);
+  await onDisconnect(presenceRef).remove();
+  await set(presenceRef, {
+    uid: user.uid,
+    name: user.displayName || 'Writer',
+    photoURL: user.photoURL || '',
+    chapterId,
+    sessionId,
+    cursorOffset,
+    pointerX,
+    pointerY,
+    isEditing,
+    activeLineIdx,
+    pointerVisible,
+    updatedAt: Date.now(),
+  });
 }
 
 export async function removeCollaboratorPresence(
   storyId: string,
   sessionId: string
 ): Promise<void> {
-  const { db } = getFirebaseInstances();
-  if (!db) return;
-  await deleteDoc(doc(db, 'stories', storyId, 'presence', sessionId));
+  const { realtimeDb } = getFirebaseInstances();
+  if (!realtimeDb) return;
+  await remove(ref(realtimeDb, `presence/${storyId}/${sessionId}`));
 }
 
 export function subscribeToCollaboratorPresence(
@@ -180,29 +246,30 @@ export function subscribeToCollaboratorPresence(
   onPresence: (users: CollaboratorPresence[]) => void,
   onError?: (error: Error) => void
 ): () => void {
-  const { db } = getFirebaseInstances();
-  if (!db) return () => {};
+  const { realtimeDb } = getFirebaseInstances();
+  if (!realtimeDb) return () => {};
 
-  return onSnapshot(
-    collection(db, 'stories', storyId, 'presence'),
+  return onValue(
+    ref(realtimeDb, `presence/${storyId}`),
     (snapshot) => {
       const cutoff = Date.now() - 45_000;
       const users: CollaboratorPresence[] = [];
-      snapshot.forEach((presenceDoc) => {
-        const data = presenceDoc.data();
-        const updatedAt = data.updatedAt instanceof Timestamp
-          ? data.updatedAt.toMillis()
-          : typeof data.updatedAt === 'number'
-            ? data.updatedAt
-            : 0;
+      snapshot.forEach((presenceSnapshot) => {
+        const data = presenceSnapshot.val();
+        const updatedAt = typeof data.updatedAt === 'number' ? data.updatedAt : 0;
         if (updatedAt >= cutoff) {
           users.push({
             uid: data.uid,
             name: data.name || 'Writer',
             photoURL: data.photoURL || '',
             chapterId: data.chapterId,
-            sessionId: data.sessionId || presenceDoc.id,
+            sessionId: data.sessionId || presenceSnapshot.key || '',
             cursorOffset: data.cursorOffset,
+            pointerX: data.pointerX,
+            pointerY: data.pointerY,
+            isEditing: data.isEditing === true,
+            activeLineIdx: typeof data.activeLineIdx === 'number' ? data.activeLineIdx : 0,
+            pointerVisible: data.pointerVisible !== false,
             updatedAt,
           });
         }
@@ -211,4 +278,21 @@ export function subscribeToCollaboratorPresence(
     },
     (error) => onError?.(error)
   );
+}
+
+function encodeBase64Update(updateBytes: Uint8Array): string {
+  let binary = '';
+  for (let index = 0; index < updateBytes.length; index += 1) {
+    binary += String.fromCharCode(updateBytes[index]);
+  }
+  return btoa(binary);
+}
+
+function decodeBase64Update(encoded: string): Uint8Array {
+  const binary = atob(encoded);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index);
+  }
+  return bytes;
 }

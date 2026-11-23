@@ -1,0 +1,25 @@
+{
+  "rules": {
+    "collaboration": {
+      "$storyId": {
+        "$chapterId": {
+          ".read": "auth != null",
+          "updates": {
+            ".write": "auth != null",
+            "$updateId": {
+              ".validate": "newData.hasChildren(['update', 'timestamp'])"
+            }
+          }
+        }
+      }
+    },
+    "presence": {
+      "$storyId": {
+        ".read": "auth != null",
+        "$sessionId": {
+          ".write": "auth != null"
+        }
+      }
+    }
+  }
+}
