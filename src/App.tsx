@@ -34,6 +34,7 @@ import {
 } from './types/story';
 import {
   initFirebase,
+  signInAnonymouslyWithFirebase,
   signOutCurrentUser,
   subscribeToAuth,
 } from './services/firebase';
@@ -77,6 +78,7 @@ export function App() {
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
   const [user, setUser] = useState<UserProfile | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
+  const testAuthEnabled = import.meta.env.VITE_ENABLE_TEST_AUTH === 'true';
 
   const [stories, setStories] = useState<Story[]>([]);
   const [openTabIds, setOpenTabIds] = useState<string[]>([]);
@@ -124,6 +126,12 @@ export function App() {
   const [collaborators, setCollaborators] = useState<CollaboratorPresence[]>([]);
   const collaborationRef = useRef<ChapterCollaboration | null>(null);
   const presenceSessionRef = useRef(createPresenceSessionId());
+  const presenceCursorRef = useRef(0);
+  const presencePointerRef = useRef<{ x: number; y: number; visible?: boolean }>({ x: 0, y: 0, visible: false });
+  const presenceEditingRef = useRef(false);
+  const presenceLineIdxRef = useRef(0);
+  const presenceThrottleTimerRef = useRef<number | null>(null);
+  const lastPresenceSendTimeRef = useRef(0);
 
   // Confirmation Modals State
   const [publishModalOpen, setPublishModalOpen] = useState(false);
@@ -188,7 +196,7 @@ export function App() {
         }
         try {
           const cached = JSON.parse(localStorage.getItem('garlea_discord_profile_v1') || 'null') as UserProfile | null;
-          if (cached?.uid === firebaseUser.uid && cached.discordServerId) {
+          if (cached?.uid === firebaseUser.uid) {
             setUser(cached);
           }
         } catch {
@@ -258,6 +266,41 @@ export function App() {
     activeStory?.chapters[0] ||
     null;
 
+  const syncPresence = useCallback(
+    (forceImmediate = false) => {
+      if (!user || !activeStory || !activeChapter) return;
+      const now = Date.now();
+      const timeSinceLast = now - lastPresenceSendTimeRef.current;
+
+      const runUpdate = () => {
+        lastPresenceSendTimeRef.current = Date.now();
+        if (presenceThrottleTimerRef.current !== null) {
+          window.clearTimeout(presenceThrottleTimerRef.current);
+          presenceThrottleTimerRef.current = null;
+        }
+        void setCollaboratorPresence(
+          activeStory.id,
+          activeChapter.id,
+          user,
+          presenceSessionRef.current,
+          presenceCursorRef.current,
+          presencePointerRef.current.x,
+          presencePointerRef.current.y,
+          presenceEditingRef.current,
+          presenceLineIdxRef.current,
+          presencePointerRef.current.visible ?? true
+        );
+      };
+
+      if (forceImmediate || timeSinceLast >= 80) {
+        runUpdate();
+      } else if (presenceThrottleTimerRef.current === null) {
+        presenceThrottleTimerRef.current = window.setTimeout(runUpdate, 80 - timeSinceLast);
+      }
+    },
+    [user, activeStory?.id, activeChapter?.id]
+  );
+
   useEffect(() => {
     if (!user || !activeStory || !activeChapter) {
       setCollaborators([]);
@@ -304,19 +347,23 @@ export function App() {
       (error) => console.error('Collaborator presence sync failed:', error)
     );
 
-    void setCollaboratorPresence(storyId, chapterId, user, sessionId);
+    syncPresence(true);
     const heartbeat = window.setInterval(() => {
-      void setCollaboratorPresence(storyId, chapterId, user, sessionId);
-    }, 20_000);
+      syncPresence(true);
+    }, 15_000);
 
     return () => {
+      if (presenceThrottleTimerRef.current !== null) {
+        window.clearTimeout(presenceThrottleTimerRef.current);
+        presenceThrottleTimerRef.current = null;
+      }
       window.clearInterval(heartbeat);
       unsubscribePresence();
       void removeCollaboratorPresence(storyId, sessionId);
       collaboration.destroy();
       collaborationRef.current = null;
     };
-  }, [user, activeStory?.id, activeChapter?.id]);
+  }, [user, activeStory?.id, activeChapter?.id, syncPresence]);
 
   // Fullscreen Toggle
   const toggleFullscreen = useCallback(async () => {
@@ -366,6 +413,26 @@ export function App() {
       beginDiscordSignIn();
     } catch (err: any) {
       setAuthError(err?.message || 'Discord Sign-In failed.');
+    }
+  };
+
+  const handleTestSignIn = async () => {
+    if (!testAuthEnabled) return;
+    setAuthError(null);
+    try {
+      const credential = await signInAnonymouslyWithFirebase();
+      const testProfile: UserProfile = {
+        uid: credential.user.uid,
+        displayName: `Test Writer ${credential.user.uid.slice(0, 6)}`,
+        email: '',
+        photoURL: '',
+        discordServerId: 'test-workspace',
+        discordServerName: 'Test Workspace',
+      };
+      localStorage.setItem('garlea_discord_profile_v1', JSON.stringify(testProfile));
+      setUser(testProfile);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Test sign-in failed.');
     }
   };
 
@@ -839,6 +906,8 @@ Continue your story...
           setSettings({ ...settings, theme: settings.theme === 'light' ? 'dark' : 'light' })
         }
         onDiscordSignIn={handleDiscordSignIn}
+        onTestSignIn={handleTestSignIn}
+        testSignInEnabled={testAuthEnabled}
         discordServerPlaceholder=""
         authError={authError}
       />
@@ -1096,6 +1165,23 @@ Continue your story...
                       }));
                     }
                   }}
+                  onCursorChange={(offset, lineIdx) => {
+                    presenceCursorRef.current = offset;
+                    if (typeof lineIdx === 'number') {
+                      presenceLineIdxRef.current = lineIdx;
+                    }
+                    syncPresence(true);
+                  }}
+                  onPointerChange={(x, y, visible = true) => {
+                    presencePointerRef.current = { x, y, visible };
+                    syncPresence(false);
+                  }}
+                  onEditingChange={(editing) => {
+                    presenceEditingRef.current = editing;
+                    syncPresence(true);
+                  }}
+                  collaborators={collaborators}
+                  currentUserId={user.uid}
                   onOpenCharacters={() => {
                     setCharactersOpen(true);
                     setSuggestionsOpen(false);

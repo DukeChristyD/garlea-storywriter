@@ -35,6 +35,24 @@ interface StoryEditorProps {
   onToggleFullscreen: () => void;
   onUpdateStoryMeta: (title: string, synopsis: string) => void;
   onUpdateChapterContent: (content: string) => void;
+  onCursorChange?: (offset: number, lineIdx?: number) => void;
+  onPointerChange?: (x: number, y: number, visible?: boolean) => void;
+  onEditingChange?: (editing: boolean) => void;
+  collaborators?: Array<{
+    uid: string;
+    name: string;
+    photoURL: string;
+    chapterId: string;
+    sessionId: string;
+    cursorOffset?: number;
+    pointerX?: number;
+    pointerY?: number;
+    isEditing?: boolean;
+    activeLineIdx?: number;
+    pointerVisible?: boolean;
+    updatedAt?: number;
+  }>;
+  currentUserId?: string;
   onOpenCharacters: () => void;
   onOpenSuggestions: (quote?: string, lineIdx?: number, startIndex?: number, endIndex?: number) => void;
   onFocusSuggestion?: (id: string) => void;
@@ -70,6 +88,11 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
   onToggleFullscreen,
   onUpdateStoryMeta,
   onUpdateChapterContent,
+  onCursorChange,
+  onPointerChange,
+  onEditingChange,
+  collaborators = [],
+  currentUserId,
   onOpenCharacters,
   onOpenSuggestions,
   onFocusSuggestion,
@@ -90,17 +113,119 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
   const [editingLineContent, setEditingLineContent] = useState('');
   const blockInputRef = useRef<HTMLTextAreaElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const canvasScrollRef = useRef<HTMLDivElement>(null);
+  const textMeasureCanvas = useRef<HTMLCanvasElement | null>(null);
 
   // @ character autocomplete state
   const [atMentionActive, setAtMentionActive] = useState(false);
   const [atMentionFilter, setAtMentionFilter] = useState('');
   const [atMentionCursorPos, setAtMentionCursorPos] = useState(0);
+  const [remoteRawCaretPositions, setRemoteRawCaretPositions] = useState<Record<string, { left: number; top: number }>>({});
 
   useEffect(() => {
     if (settings.fontSize) {
       setFontSize(settings.fontSize);
     }
   }, [settings.fontSize]);
+
+  const computedFont = useMemo(() => {
+    const family =
+      settings.fontFamily === 'serif'
+        ? 'Georgia, Cambria, "Times New Roman", serif'
+        : settings.fontFamily === 'mono'
+          ? 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace'
+          : 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+    return `${fontSize}px ${family}`;
+  }, [fontSize, settings.fontFamily]);
+
+  const measureTextWidth = (text: string, font: string): number => {
+    if (!textMeasureCanvas.current) {
+      textMeasureCanvas.current = document.createElement('canvas');
+    }
+    const ctx = textMeasureCanvas.current.getContext('2d');
+    if (!ctx) return text.length * 8;
+    ctx.font = font;
+    return ctx.measureText(text).width;
+  };
+
+  const remoteCollaborators = useMemo(() => {
+    return (collaborators || []).filter(
+      (person) => person.uid !== currentUserId && person.chapterId === activeChapter.id
+    );
+  }, [collaborators, currentUserId, activeChapter.id]);
+
+  const updateRawCaretPositions = () => {
+    const textarea = textareaRef.current;
+    if (!textarea || viewMode !== 'raw') return;
+
+    const positions: Record<string, { left: number; top: number }> = {};
+    remoteCollaborators.forEach((person) => {
+      const offset = Math.max(0, Math.min(person.cursorOffset ?? 0, textarea.value.length));
+      const before = textarea.value.slice(0, offset);
+      const mirror = document.createElement('div');
+      const styles = getComputedStyle(textarea);
+      mirror.style.position = 'absolute';
+      mirror.style.left = '-9999px';
+      mirror.style.top = '0';
+      mirror.style.visibility = 'hidden';
+      mirror.style.whiteSpace = 'pre-wrap';
+      mirror.style.wordWrap = 'break-word';
+      mirror.style.overflowWrap = 'anywhere';
+      mirror.style.width = `${textarea.clientWidth}px`;
+      mirror.style.height = 'auto';
+      mirror.style.font = styles.font;
+      mirror.style.fontSize = styles.fontSize;
+      mirror.style.fontFamily = styles.fontFamily;
+      mirror.style.fontWeight = styles.fontWeight;
+      mirror.style.lineHeight = styles.lineHeight;
+      mirror.style.letterSpacing = styles.letterSpacing;
+      mirror.style.padding = styles.padding;
+      mirror.style.border = styles.border;
+      mirror.style.boxSizing = styles.boxSizing;
+      mirror.textContent = before;
+      const marker = document.createElement('span');
+      marker.textContent = '\u200b';
+      mirror.appendChild(marker);
+      document.body.appendChild(mirror);
+
+      const markerLeft = marker.offsetLeft;
+      const markerTop = marker.offsetTop;
+      mirror.remove();
+
+      positions[person.sessionId] = {
+        left: markerLeft - textarea.scrollLeft,
+        top: markerTop - textarea.scrollTop,
+      };
+    });
+    setRemoteRawCaretPositions(positions);
+  };
+
+  useEffect(() => {
+    updateRawCaretPositions();
+    const textarea = textareaRef.current;
+    if (textarea) {
+      textarea.addEventListener('scroll', updateRawCaretPositions);
+      window.addEventListener('resize', updateRawCaretPositions);
+      return () => {
+        textarea.removeEventListener('scroll', updateRawCaretPositions);
+        window.removeEventListener('resize', updateRawCaretPositions);
+      };
+    }
+  }, [remoteCollaborators, activeChapter.content, viewMode, fontSize, settings.lineHeight, settings.fontFamily]);
+
+  const handleMouseMove = (event: React.MouseEvent<HTMLDivElement>) => {
+    const card = cardRef.current;
+    if (!card) return;
+    const rect = card.getBoundingClientRect();
+    const x = Math.round(event.clientX - rect.left);
+    const y = Math.round(event.clientY - rect.top);
+    onPointerChange?.(x, y, true);
+  };
+
+  const handleMouseLeave = () => {
+    onPointerChange?.(0, 0, false);
+  };
 
   const fontClass =
     settings.fontFamily === 'serif'
@@ -152,6 +277,7 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
     const textarea = e.currentTarget;
     const start = textarea.selectionStart;
     const end = textarea.selectionEnd;
+    onCursorChange?.(end);
     const rawSelection = textarea.value.substring(start, end);
     const leading = rawSelection.length - rawSelection.trimStart().length;
     const trailing = rawSelection.length - rawSelection.trimEnd().length;
@@ -386,6 +512,7 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
   const handleStartEditingLine = (idx: number, rawLine: string) => {
     setEditingLineIdx(idx);
     setEditingLineContent(rawLine);
+    onEditingChange?.(true);
     setAtMentionActive(false);
   };
 
@@ -394,7 +521,15 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
     updated[idx] = editingLineContent;
     onUpdateChapterContent(updated.join('\n'));
     setEditingLineIdx(null);
+    onEditingChange?.(false);
     setAtMentionActive(false);
+  };
+
+  const handleEditingLineChange = (idx: number, content: string) => {
+    setEditingLineContent(content);
+    const updated = [...lines];
+    updated[idx] = content;
+    onUpdateChapterContent(updated.join('\n'));
   };
 
   const handleInsertLineAt = (targetIdx: number) => {
@@ -436,6 +571,14 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
   const handleBlockKeyUp = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     const textarea = e.currentTarget;
     const cursorPos = textarea.selectionStart;
+    if (editingLineIdx !== null) {
+      const lineStarts = activeChapter.content.split('\n');
+      let offset = 0;
+      for (let line = 0; line < editingLineIdx; line += 1) {
+        offset += lineStarts[line].length + 1;
+      }
+      onCursorChange?.(offset + cursorPos);
+    }
     const textBefore = textarea.value.substring(0, cursorPos);
 
     const atMatch = textBefore.match(/(^|[\s\n])@([a-zA-Z0-9_ ]*)$/);
@@ -477,37 +620,66 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
           const isChoice = /^[*+]\s/.test(trimmed);
           const isDivert = /^->\s/.test(trimmed);
           const isEditing = editingLineIdx === idx;
+          const lineStart = lines.slice(0, idx).reduce((sum, item) => sum + item.length + 1, 0);
+          const remoteLineCursors = remoteCollaborators
+            .filter((person) => {
+              const offset = person.cursorOffset ?? 0;
+              return (offset >= lineStart && offset <= lineStart + line.length) || person.activeLineIdx === idx;
+            })
+            .map((person, personIndex) => {
+              const offset = person.cursorOffset ?? lineStart;
+              const col = Math.max(0, Math.min(offset - lineStart, line.length));
+              const textBefore = isEditing ? editingLineContent.slice(0, col) : line.slice(0, col);
+              const measuredWidth = measureTextWidth(textBefore, computedFont);
+              return {
+                person,
+                personIndex,
+                column: col,
+                caretLeft: (isEditing ? 12 : 8) + measuredWidth,
+              };
+            });
 
           return (
             <React.Fragment key={idx}>
-              {/* Subtle hover line to insert a new text box between lines */}
-              {idx > 0 && (
-                <div
-                  onClick={() => handleInsertLineAt(idx)}
-                  className="group relative h-2 -my-1 cursor-pointer flex items-center justify-center select-none z-10"
-                  title="Click to insert line between blocks"
-                >
-                  <div className="h-0.5 w-full bg-amber-400/0 group-hover:bg-amber-400/40 rounded transition-colors" />
-                  <span className="opacity-0 group-hover:opacity-100 bg-amber-500 text-white rounded-full px-2 py-0.5 text-[9px] font-semibold absolute shadow-sm transition-opacity flex items-center gap-1">
-                    <Plus className="w-2.5 h-2.5" /> Insert Line
-                  </span>
-                </div>
-              )}
-
               {/* Line Block Item */}
               {isEditing ? (
-                <div className="relative py-1">
+                <div className="relative px-2 py-0.5 -mx-2">
+                  {remoteLineCursors.map(({ person, personIndex, caretLeft }) => {
+                    const hue = (personIndex * 67 + 210) % 360;
+                    const color = `hsl(${hue} 85% 45%)`;
+                    return (
+                      <div
+                        key={`editing_caret_${person.sessionId}`}
+                        className="absolute z-20 pointer-events-none transition-all duration-75"
+                        style={{
+                          left: `${caretLeft}px`,
+                          top: '0.125rem',
+                        }}
+                      >
+                        <div className="w-[2px] h-[1.35em] rounded-full" style={{ backgroundColor: color }} />
+                        <div
+                          className="absolute left-0 -top-4 px-1.5 py-0.5 rounded-t-sm rounded-br-sm text-[9px] font-semibold text-white whitespace-nowrap shadow-xs select-none max-w-[100px] truncate"
+                          style={{ backgroundColor: color }}
+                        >
+                          {person.name}
+                        </div>
+                      </div>
+                    );
+                  })}
                   <textarea
                     ref={blockInputRef}
                     autoFocus
-                    rows={Math.max(1, Math.ceil(editingLineContent.length / 65))}
                     value={editingLineContent}
-                    onChange={(e) => setEditingLineContent(e.target.value)}
-                    onBlur={() => handleCommitLine(idx)}
+                    onChange={(e) => handleEditingLineChange(idx, e.target.value)}
+                    onBlur={() => {
+                      setEditingLineIdx(null);
+                      onEditingChange?.(false);
+                    }}
                     onKeyDown={(e) => handleBlockKeyDown(e, idx)}
                     onKeyUp={handleBlockKeyUp}
-                    className="w-full px-3 py-1.5 text-sm rounded-lg bg-[#f8f9fa] dark:bg-[#17181b] border border-amber-500 focus:outline-none resize-none font-sans"
+                    className="w-full bg-transparent border-0 outline-none ring-0 p-0 m-0 resize-none font-inherit text-inherit leading-relaxed break-words whitespace-pre-wrap [overflow-wrap:anywhere]"
                     placeholder="Type narrative or @mention character... Press Enter for new line"
+                    style={{ minHeight: '1.5em' }}
                   />
 
                   {/* Character autocomplete inside Sheet View line */}
@@ -540,6 +712,7 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
                 </div>
               ) : (
                 <div
+                  className="relative group/line rounded-lg px-2 py-0.5 -mx-2 hover:bg-black/[0.02] dark:hover:bg-white/[0.02] transition-colors cursor-text min-h-[1.5em]"
                   onClick={() => {
                     const sel = window.getSelection();
                     if (!sel || sel.toString().trim().length === 0) {
@@ -572,28 +745,50 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
                       setCommentPosition(null);
                     }
                   }}
-                  className="group/line rounded-lg px-2 py-1 -mx-2 hover:bg-black/[0.03] dark:hover:bg-white/[0.04] transition-colors cursor-text"
                 >
+                  {remoteLineCursors.map(({ person, personIndex, caretLeft }) => {
+                    const hue = (personIndex * 67 + 210) % 360;
+                    const color = `hsl(${hue} 85% 45%)`;
+                    return (
+                      <div
+                        key={`caret_${person.sessionId}`}
+                        className="absolute z-20 pointer-events-none transition-all duration-75"
+                        style={{
+                          left: `${caretLeft}px`,
+                          top: '0.125rem',
+                        }}
+                      >
+                        <div
+                          className="w-[2px] h-[1.35em] rounded-full"
+                          style={{ backgroundColor: color }}
+                        />
+                        <div
+                          className="absolute left-0 -top-4 px-1.5 py-0.5 rounded-t-sm rounded-br-sm text-[9px] font-semibold text-white whitespace-nowrap shadow-xs select-none max-w-[100px] truncate"
+                          style={{ backgroundColor: color }}
+                        >
+                          {person.name}
+                        </div>
+                      </div>
+                    );
+                  })}
                   {trimmed === '' ? (
-                    <div className="h-4 rounded opacity-25 group-hover/line:opacity-75 text-[11px] italic text-gray-400">
-                      (empty line - click to type)
-                    </div>
+                    <div className="min-h-[1.5em] py-0.5" />
                   ) : isKnot ? (
-                    <div className="inline-flex items-center gap-2 px-3 py-1 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-xs font-semibold my-1">
-                      <GitBranch className="w-3.5 h-3.5 text-amber-500" />
-                      <span>{trimmed.replace(/^=+\s*/, '').replace(/\s*=+$/, '')}</span>
+                    <div className="inline-flex max-w-full flex-wrap items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-amber-500/10 border border-amber-500/20 text-amber-700 dark:text-amber-300 text-xs font-semibold my-0.5 break-words [overflow-wrap:anywhere]">
+                      <GitBranch className="w-3.5 h-3.5 text-amber-500 flex-shrink-0" />
+                      <span className="break-words [overflow-wrap:anywhere]">{trimmed.replace(/^=+\s*/, '').replace(/\s*=+$/, '')}</span>
                     </div>
                   ) : isChoice ? (
-                    <div className="ml-4 inline-flex items-center gap-2 px-3.5 py-1.5 rounded-xl bg-sky-500/10 border border-sky-500/20 text-sky-700 dark:text-sky-300 text-xs font-medium my-0.5">
+                    <div className="ml-2 sm:ml-4 inline-flex max-w-[calc(100%-1rem)] flex-wrap items-center gap-1.5 px-3 py-1 rounded-lg bg-sky-500/10 border border-sky-500/20 text-sky-700 dark:text-sky-300 text-xs font-medium my-0.5 break-words [overflow-wrap:anywhere]">
                       <CornerDownRight className="w-3.5 h-3.5 text-sky-500 flex-shrink-0" />
-                      <span>{trimmed}</span>
+                      <span className="break-words [overflow-wrap:anywhere]">{trimmed}</span>
                     </div>
                   ) : isDivert ? (
-                    <div className="ml-4 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-gray-100 dark:bg-gray-800 text-[11px] font-mono text-[#5f6368] dark:text-[#9aa0a6]">
+                    <div className="ml-2 sm:ml-4 inline-flex max-w-full flex-wrap items-center gap-1 px-2 py-0.5 rounded-md bg-gray-100 dark:bg-gray-800 text-[11px] font-mono text-[#5f6368] dark:text-[#9aa0a6] break-all">
                       <span>{trimmed}</span>
                     </div>
                   ) : (
-                    <p className="leading-relaxed">
+                    <p className="leading-relaxed break-words whitespace-pre-wrap [overflow-wrap:anywhere]">
                       {renderFormattedText(line, idx, lines.slice(0, idx).reduce((sum, item) => sum + item.length + 1, 0))}
                     </p>
                   )}
@@ -619,13 +814,15 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
   };
 
   return (
-    <div className="flex-1 flex flex-col h-full overflow-hidden bg-[#f8f9fa] dark:bg-[#17181b] relative">
+    <div
+      className="flex-1 flex flex-col h-full overflow-hidden bg-[#f8f9fa] dark:bg-[#17181b] relative"
+    >
       {/* Main Canvas Workspace with Excalidraw-Style Floating Toolbar */}
       <div className="flex-1 overflow-hidden relative flex">
-        {/* Excalidraw-Style Left Floating Vertical Toolbar */}
+        {/* Formatting Toolbar */}
         <aside
           aria-label="Editor Formatting Toolbar"
-          className="absolute left-3 sm:left-5 top-1/2 -translate-y-1/2 z-30 flex flex-col items-center gap-1 p-1.5 rounded-2xl bg-white/95 dark:bg-[#202124]/95 border border-gray-200/90 dark:border-gray-700/80 shadow-keep backdrop-blur-md select-none animate-fade-in"
+          className="absolute left-2 sm:left-4 top-1/2 -translate-y-1/2 z-30 flex flex-col items-center gap-0.5 p-1 rounded-xl bg-white/90 dark:bg-[#202124]/90 border border-gray-200/60 dark:border-gray-800/80 shadow-md backdrop-blur-md select-none transition-all"
         >
           {/* Knot Insertion */}
           <button
@@ -760,8 +957,53 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
         </aside>
 
         {/* Canvas Scrollable Workspace - Clean padding avoiding forced vertical scroll */}
-        <div className="flex-1 overflow-y-auto pl-16 sm:pl-20 pr-4 sm:pr-8 py-3 sm:py-4">
-          <div className="max-w-4xl mx-auto rounded-3xl border shadow-keep transition-all duration-300 p-6 sm:p-8 min-h-full flex flex-col relative bg-white dark:bg-[#202124] border-gray-200/90 dark:border-gray-800">
+        <div
+          ref={canvasScrollRef}
+          onMouseMove={handleMouseMove}
+          onMouseLeave={handleMouseLeave}
+          className="flex-1 overflow-y-auto overflow-x-hidden pl-16 sm:pl-20 pr-4 sm:pr-8 py-3 sm:py-4"
+        >
+          <div
+            ref={cardRef}
+            className="max-w-4xl mx-auto rounded-3xl border shadow-keep transition-all duration-300 p-6 sm:p-8 min-h-full flex flex-col relative bg-white dark:bg-[#202124] border-gray-200/90 dark:border-gray-800 w-full min-w-0 overflow-hidden break-words"
+          >
+            {/* Live Collaborator Pointers inside Card */}
+            {remoteCollaborators.map((person, index) => {
+              if (person.pointerX === undefined || person.pointerY === undefined) return null;
+              if (person.pointerVisible === false) return null;
+              if (person.updatedAt && Date.now() - person.updatedAt > 6_000) return null;
+
+              const hue = (index * 67 + 210) % 360;
+              const color = `hsl(${hue} 85% 45%)`;
+
+              return (
+                <div
+                  key={`pointer_${person.sessionId}`}
+                  className="absolute z-30 pointer-events-none transition-[left,top] duration-100 ease-out select-none"
+                  style={{
+                    left: `${person.pointerX}px`,
+                    top: `${person.pointerY}px`,
+                  }}
+                >
+                  <svg
+                    className="w-3.5 h-3.5 drop-shadow -rotate-12 transform origin-top-left"
+                    viewBox="0 0 24 24"
+                    fill={color}
+                    stroke="white"
+                    strokeWidth="1.5"
+                  >
+                    <path d="M5.5 3.21V20.8c0 .45.54.67.85.35l4.86-4.86a.5.5 0 0 1 .35-.15h6.87a.5.5 0 0 0 .35-.85L6.35 2.85a.5.5 0 0 0-.85.36z" />
+                  </svg>
+                  <div
+                    className="mt-0.5 ml-2.5 px-1.5 py-0.5 rounded-full text-[9px] font-medium text-white shadow-xs max-w-[100px] truncate"
+                    style={{ backgroundColor: color }}
+                  >
+                    <span className="truncate">{person.name}</span>
+                  </div>
+                </div>
+              );
+            })}
+
             {/* Floating Selection Comment Pill when text is highlighted */}
             {selectedText && commentPosition && (
               <div className="fixed z-50 animate-fade-in" style={{ left: commentPosition.x, top: commentPosition.y }}>
@@ -784,23 +1026,27 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
               value={story.title}
               onChange={(e) => onUpdateStoryMeta(e.target.value, story.synopsis)}
               placeholder="Story Title..."
-              className="w-full bg-transparent text-2xl sm:text-3xl font-bold tracking-tight focus:outline-none placeholder:opacity-40"
+              className="w-full bg-transparent text-2xl sm:text-3xl font-bold tracking-tight focus:outline-none placeholder:opacity-40 break-words"
             />
-            <input
-              type="text"
+            <textarea
               value={story.synopsis}
-              onChange={(e) => onUpdateStoryMeta(story.title, e.target.value)}
+              rows={1}
+              onChange={(e) => {
+                onUpdateStoryMeta(story.title, e.target.value);
+                e.target.style.height = 'auto';
+                e.target.style.height = `${Math.max(28, e.target.scrollHeight)}px`;
+              }}
               placeholder="Add a brief logline or synopsis for co-writers..."
-              className="w-full bg-transparent text-xs sm:text-sm text-[#5f6368] dark:text-[#9aa0a6] mt-1.5 pb-3 border-b border-gray-200/70 dark:border-gray-800 focus:outline-none"
+              className="w-full bg-transparent text-xs sm:text-sm text-[#5f6368] dark:text-[#9aa0a6] mt-1.5 pb-2 border-b border-gray-200/70 dark:border-gray-800 focus:outline-none resize-none break-words whitespace-pre-wrap [overflow-wrap:anywhere]"
             />
 
             {/* Active Chapter Banner & Metadata */}
-            <div className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-[#5f6368] dark:text-[#9aa0a6]">
-              <span className="font-semibold text-amber-600 dark:text-amber-400">
+            <div className="py-2.5 flex items-center justify-between text-xs text-[#5f6368] dark:text-[#9aa0a6] border-b border-gray-100 dark:border-gray-800/80 mb-4">
+              <span className="font-semibold text-amber-600 dark:text-amber-400 truncate max-w-[200px] sm:max-w-sm" title={activeChapter.title}>
                 {activeChapter.title}
               </span>
 
-              <span>
+              <span className="text-[11px] opacity-75 truncate max-w-[240px]">
                 Last edited by {story.lastEditedBy?.name || 'Writer'} •{' '}
                 {new Date(story.updatedAt).toLocaleTimeString([], {
                   hour: '2-digit',
@@ -812,10 +1058,45 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
             {/* Writing Surface: Sheet View or Raw Textarea */}
             {viewMode === 'raw' ? (
               <div className="relative flex-1 flex flex-col min-h-[350px]">
+                {/* Live Raw Carets inside Relative Container */}
+                {Object.entries(remoteRawCaretPositions).map(([sessionId, position], index) => {
+                  const person = remoteCollaborators.find((item) => item.sessionId === sessionId);
+                  if (!person) return null;
+                  const hue = (index * 67 + 210) % 360;
+                  const color = `hsl(${hue} 85% 45%)`;
+                  return (
+                    <div
+                      key={`raw_caret_${sessionId}`}
+                      className="absolute z-20 pointer-events-none transition-all duration-75"
+                      style={{ left: `${position.left}px`, top: `${position.top}px` }}
+                    >
+                      <div className="w-[2px] h-[1.35em] rounded-full" style={{ backgroundColor: color }} />
+                      <div
+                        className="absolute left-0 -top-4 px-1.5 py-0.5 rounded-t-sm rounded-br-sm text-[9px] font-semibold text-white whitespace-nowrap shadow-xs select-none max-w-[100px] truncate"
+                        style={{ backgroundColor: color }}
+                      >
+                        {person.name}
+                      </div>
+                    </div>
+                  );
+                })}
+
                 <textarea
                   ref={textareaRef}
                   value={activeChapter.content}
-                  onChange={(e) => onUpdateChapterContent(e.target.value)}
+                  onChange={(e) => {
+                    const newPos = e.target.selectionEnd;
+                    const line = e.target.value.slice(0, newPos).split('\n').length - 1;
+                    onCursorChange?.(newPos, line);
+                    onEditingChange?.(true);
+                    onUpdateChapterContent(e.target.value);
+                  }}
+                  onClick={(e) => {
+                    const newPos = e.currentTarget.selectionEnd;
+                    const line = e.currentTarget.value.slice(0, newPos).split('\n').length - 1;
+                    onCursorChange?.(newPos, line);
+                  }}
+                  onBlur={() => onEditingChange?.(false)}
                   onSelect={handleSelect}
                   onMouseUp={handleSelect}
                   onKeyUp={handleEditorKeyUp}
@@ -825,7 +1106,7 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
                     lineHeight: settings.lineHeight,
                     textAlign,
                   }}
-                  className={`w-full flex-1 bg-transparent resize-none focus:outline-none mt-2 min-h-[350px] ${fontClass}`}
+                  className={`w-full flex-1 bg-transparent resize-none focus:outline-none mt-2 min-h-[350px] break-words whitespace-pre-wrap [overflow-wrap:anywhere] ${fontClass}`}
                 />
 
                 {/* @ Character Autocomplete Dropdown */}
