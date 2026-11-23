@@ -22,6 +22,8 @@ interface IntroLoginScreenProps {
   theme: ThemeMode;
   onToggleTheme: () => void;
   onDiscordSignIn: () => Promise<void> | void;
+  onTestSignIn?: () => Promise<void> | void;
+  testSignInEnabled?: boolean;
   discordServerPlaceholder?: string;
   authError?: string | null;
 }
@@ -30,6 +32,8 @@ export const IntroLoginScreen: React.FC<IntroLoginScreenProps> = ({
   theme,
   onToggleTheme,
   onDiscordSignIn,
+  onTestSignIn,
+  testSignInEnabled = false,
   discordServerPlaceholder = '',
   authError,
 }) => {
@@ -169,6 +173,24 @@ export const IntroLoginScreen: React.FC<IntroLoginScreenProps> = ({
                   <DiscordLogo className="w-5 h-5 flex-shrink-0" />
                   <span>{loading ? 'Connecting to Discord...' : 'Continue with Discord'}</span>
                 </button>
+
+                {testSignInEnabled && onTestSignIn && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setLoading(true);
+                      try {
+                        await onTestSignIn();
+                      } finally {
+                        setLoading(false);
+                      }
+                    }}
+                    disabled={loading}
+                    className="w-full px-6 py-3 rounded-full border border-amber-300 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-300 font-semibold text-sm disabled:opacity-60"
+                  >
+                    Test sign-in without Discord
+                  </button>
+                )}
 
               </div>
 

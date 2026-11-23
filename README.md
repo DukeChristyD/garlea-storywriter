@@ -27,7 +27,8 @@
 10. **Custom API & Settings Studio**:
     - Configure Firebase credentials, Discord Webhooks, Custom AI/External API endpoints, typography (Sans, Serif, Mono), font size, and story card accents directly inside Settings.
 11. **Realtime Chapter Collaboration**:
-     - Active chapters use Yjs document merging for concurrent edits and batched Firestore snapshots.
+     - Active chapters use Yjs updates relayed through Firebase Realtime Database.
+     - Firestore stores durable chapter snapshots and Realtime Database handles presence and live cursor state.
      - Collaborators are shown as live presence avatars in the top workspace bar.
 
 ---
