@@ -68,7 +68,7 @@ export const CharactersDrawer: React.FC<CharactersDrawerProps> = ({
       <div className="absolute right-0 top-[38%] -translate-y-1/2 z-30">
         <button
           onClick={onOpen}
-          className="flex items-center gap-1.5 py-3 px-1.5 rounded-l-2xl bg-white dark:bg-[#202124] border-l border-t border-b border-gray-200 dark:border-gray-700 shadow-keep text-xs font-semibold text-[#5f6368] dark:text-[#9aa0a6] hover:text-amber-500 hover:bg-amber-50 dark:hover:bg-amber-500/10 transition-all select-none cursor-pointer"
+          className="flex items-center gap-1.5 py-3 px-1.5 rounded-l-2xl bg-[var(--bg-surface)] border-l border-t border-b border-[var(--border-subtle)] shadow-keep text-xs font-semibold text-[var(--text-secondary)] hover:text-amber-500 hover:bg-amber-50 dark:hover:bg-amber-500/10 transition-all select-none cursor-pointer"
           title="Expand Characters Panel"
         >
           <Users className="w-4 h-4 text-amber-500" />
@@ -135,7 +135,7 @@ export const CharactersDrawer: React.FC<CharactersDrawerProps> = ({
 
   return (
     <>
-      <div className="w-80 sm:w-96 h-full border-l border-gray-200 dark:border-gray-800 bg-white dark:bg-[#202124] flex flex-col shadow-xl animate-slide-in-right z-20">
+      <div className="w-80 sm:w-96 h-full border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-col shadow-xl animate-slide-in-right z-20">
         {/* Header */}
         <div className="px-5 py-4 border-b border-gray-200/80 dark:border-gray-800 flex items-center justify-between">
           <div className="flex items-center gap-2.5">

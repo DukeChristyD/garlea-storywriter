@@ -11,6 +11,7 @@ import {
   Server,
 } from 'lucide-react';
 import { ThemeMode } from '../types/story';
+import { isDarkTheme } from '../constants/themes';
 
 export const DiscordLogo: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
   <svg className={className} viewBox="0 0 24 24" fill="currentColor">
@@ -77,7 +78,7 @@ export const IntroLoginScreen: React.FC<IntroLoginScreenProps> = ({
             className="p-2.5 rounded-full hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
             title="Toggle Light / Dark Mode"
           >
-            {theme === 'light' ? <Moon className="w-5 h-5" /> : <Sun className="w-5 h-5" />}
+            {isDarkTheme(theme) ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
           </button>
         </div>
       </header>

@@ -12,7 +12,9 @@ import {
   AlignRight,
   Plus,
   Minus,
-  Quote,
+  SlidersHorizontal,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import {
   AppSettings,
@@ -107,6 +109,22 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
   const [commentPosition, setCommentPosition] = useState<{ x: number; y: number } | null>(null);
   const [internalViewMode, setInternalViewMode] = useState<'sheet' | 'raw'>('sheet');
   const viewMode = propViewMode ?? internalViewMode;
+  const [toolbarOpen, setToolbarOpen] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('garlea_toolbar_open_v1') === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  const toggleToolbar = (open: boolean) => {
+    setToolbarOpen(open);
+    try {
+      localStorage.setItem('garlea_toolbar_open_v1', String(open));
+    } catch {
+      // Ignore storage errors
+    }
+  };
 
   // Sheet mode block editing state
   const [editingLineIdx, setEditingLineIdx] = useState<number | null>(null);
@@ -242,34 +260,59 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
     }
   };
 
-  // Formatting helpers for Excalidraw-style toolbar
+  const wrapSelection = (
+    text: string,
+    start: number,
+    end: number,
+    prefix: string,
+    suffix: string
+  ) => {
+    const selected = text.substring(start, end);
+    const inner = selected || 'text';
+    return {
+      nextText: text.substring(0, start) + prefix + inner + suffix + text.substring(end),
+      selStart: start + prefix.length,
+      selEnd: start + prefix.length + inner.length,
+    };
+  };
+
+  // Formatting helpers for collapsible toolbar (works in both Raw Ink and active Sheet View line)
   const applyFormatting = (prefix: string, suffix: string = prefix) => {
-    const textarea = textareaRef.current;
-    if (!textarea) return;
-
-    const start = textarea.selectionStart;
-    const end = textarea.selectionEnd;
-    const fullText = activeChapter.content;
-    const selected = fullText.substring(start, end);
-
-    if (selected) {
-      const newText =
-        fullText.substring(0, start) + prefix + selected + suffix + fullText.substring(end);
-      onUpdateChapterContent(newText);
+    if (viewMode === 'raw' && textareaRef.current) {
+      const textarea = textareaRef.current;
+      const { nextText, selStart, selEnd } = wrapSelection(
+        activeChapter.content,
+        textarea.selectionStart,
+        textarea.selectionEnd,
+        prefix,
+        suffix
+      );
+      onUpdateChapterContent(nextText);
       setTimeout(() => {
         textarea.focus();
-        textarea.setSelectionRange(start + prefix.length, end + prefix.length);
+        textarea.setSelectionRange(selStart, selEnd);
       }, 10);
-    } else {
-      const placeholder = 'text';
-      const newText =
-        fullText.substring(0, start) + prefix + placeholder + suffix + fullText.substring(end);
-      onUpdateChapterContent(newText);
-      setTimeout(() => {
-        textarea.focus();
-        textarea.setSelectionRange(start + prefix.length, start + prefix.length + placeholder.length);
-      }, 10);
+      return;
     }
+
+    if (editingLineIdx !== null && blockInputRef.current) {
+      const input = blockInputRef.current;
+      const { nextText, selStart, selEnd } = wrapSelection(
+        editingLineContent,
+        input.selectionStart,
+        input.selectionEnd,
+        prefix,
+        suffix
+      );
+      handleEditingLineChange(editingLineIdx, nextText);
+      setTimeout(() => {
+        input.focus();
+        input.setSelectionRange(selStart, selEnd);
+      }, 10);
+      return;
+    }
+
+    onToast?.('Click a line to edit first, then apply formatting.', 'info');
   };
 
   // Track selection for Notion-style inline comments
@@ -435,6 +478,14 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
   const lines = useMemo(() => {
     return activeChapter.content ? activeChapter.content.split('\n') : [''];
   }, [activeChapter.content]);
+
+  const chapterStats = useMemo(() => {
+    const words = activeChapter.content.trim()
+      ? activeChapter.content.trim().split(/\s+/).filter(Boolean).length
+      : 0;
+    const knots = lines.filter((line) => /^={2,}\s*[a-zA-Z0-9_-]+\s*=*$/.test(line.trim())).length;
+    return { words, knots };
+  }, [activeChapter.content, lines]);
 
   // Render formatted inline text with @mentions and suggestion highlights
   const renderFormattedText = (text: string, currentLineIdx?: number, lineStartOffset = 0, applyAnchoredComments = true): React.ReactNode[] => {
@@ -619,6 +670,7 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
           const isKnot = /^={2,}\s*[a-zA-Z0-9_-]+\s*=*$/.test(trimmed);
           const isChoice = /^[*+]\s/.test(trimmed);
           const isDivert = /^->\s/.test(trimmed);
+          const isSyntaxLine = isKnot || isChoice || isDivert;
           const isEditing = editingLineIdx === idx;
           const lineStart = lines.slice(0, idx).reduce((sum, item) => sum + item.length + 1, 0);
           const remoteLineCursors = remoteCollaborators
@@ -712,7 +764,9 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
                 </div>
               ) : (
                 <div
-                  className="relative group/line rounded-lg px-2 py-0.5 -mx-2 hover:bg-black/[0.02] dark:hover:bg-white/[0.02] transition-colors cursor-text min-h-[1.5em]"
+                  className={`relative group/line rounded-lg px-2 -mx-2 hover:bg-black/[0.02] dark:hover:bg-white/[0.02] transition-colors cursor-text ${
+                    isSyntaxLine ? 'py-0 leading-none' : 'py-0.5 min-h-[1.5em]'
+                  }`}
                   onClick={() => {
                     const sel = window.getSelection();
                     if (!sel || sel.toString().trim().length === 0) {
@@ -774,17 +828,17 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
                   {trimmed === '' ? (
                     <div className="min-h-[1.5em] py-0.5" />
                   ) : isKnot ? (
-                    <div className="inline-flex max-w-full flex-wrap items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-amber-500/10 border border-amber-500/20 text-amber-700 dark:text-amber-300 text-xs font-semibold my-0.5 break-words [overflow-wrap:anywhere]">
-                      <GitBranch className="w-3.5 h-3.5 text-amber-500 flex-shrink-0" />
+                    <div className="inline-flex max-w-full flex-wrap items-center gap-1 px-1.5 py-[1px] rounded bg-amber-500/[0.08] border border-amber-500/15 text-amber-700/75 dark:text-amber-300/70 text-[10px] leading-tight font-medium opacity-80 hover:opacity-100 transition-opacity break-words [overflow-wrap:anywhere]">
+                      <GitBranch className="w-2.5 h-2.5 text-amber-500/75 flex-shrink-0" />
                       <span className="break-words [overflow-wrap:anywhere]">{trimmed.replace(/^=+\s*/, '').replace(/\s*=+$/, '')}</span>
                     </div>
                   ) : isChoice ? (
-                    <div className="ml-2 sm:ml-4 inline-flex max-w-[calc(100%-1rem)] flex-wrap items-center gap-1.5 px-3 py-1 rounded-lg bg-sky-500/10 border border-sky-500/20 text-sky-700 dark:text-sky-300 text-xs font-medium my-0.5 break-words [overflow-wrap:anywhere]">
-                      <CornerDownRight className="w-3.5 h-3.5 text-sky-500 flex-shrink-0" />
+                    <div className="ml-1.5 sm:ml-2 inline-flex max-w-[calc(100%-0.5rem)] flex-wrap items-center gap-1 px-1.5 py-[1px] rounded bg-sky-500/[0.08] border border-sky-500/15 text-sky-700/80 dark:text-sky-300/75 text-[10px] leading-tight font-normal opacity-80 hover:opacity-100 transition-opacity break-words [overflow-wrap:anywhere]">
+                      <CornerDownRight className="w-2.5 h-2.5 text-sky-500/75 flex-shrink-0" />
                       <span className="break-words [overflow-wrap:anywhere]">{trimmed}</span>
                     </div>
                   ) : isDivert ? (
-                    <div className="ml-2 sm:ml-4 inline-flex max-w-full flex-wrap items-center gap-1 px-2 py-0.5 rounded-md bg-gray-100 dark:bg-gray-800 text-[11px] font-mono text-[#5f6368] dark:text-[#9aa0a6] break-all">
+                    <div className="ml-1.5 sm:ml-2 inline-flex max-w-full flex-wrap items-center gap-1 px-1.5 py-[1px] rounded bg-gray-100/80 dark:bg-gray-800/70 text-[9.5px] leading-tight font-mono text-[#5f6368]/75 dark:text-[#9aa0a6]/65 opacity-75 hover:opacity-100 transition-opacity break-all">
                       <span>{trimmed}</span>
                     </div>
                   ) : (
@@ -799,14 +853,14 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
         })}
 
         {/* Bottom insertion button */}
-        <div className="pt-3">
+        <div className="pt-1.5">
           <button
             type="button"
             onClick={() => handleInsertLineAt(lines.length)}
-            className="w-full py-2 border border-dashed border-gray-300 dark:border-gray-700 hover:border-amber-500 rounded-xl text-xs text-[#5f6368] dark:text-[#9aa0a6] hover:text-amber-600 transition-colors flex items-center justify-center gap-1.5"
+            className="w-full py-1 border border-dashed border-gray-300/70 dark:border-gray-700/60 hover:border-amber-500/60 rounded-lg text-[11px] text-[#5f6368]/70 dark:text-[#9aa0a6]/60 hover:text-amber-600 dark:hover:text-amber-400 transition-colors flex items-center justify-center gap-1"
           >
-            <Plus className="w-3.5 h-3.5" />
-            <span>+ Add Line Block</span>
+            <Plus className="w-3 h-3" />
+            <span>Add Line Block</span>
           </button>
         </div>
       </div>
@@ -815,157 +869,188 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
 
   return (
     <div
-      className="flex-1 flex flex-col h-full overflow-hidden bg-[#f8f9fa] dark:bg-[#17181b] relative"
+      className="flex-1 flex flex-col h-full overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)] relative transition-colors duration-200"
     >
-      {/* Main Canvas Workspace with Excalidraw-Style Floating Toolbar */}
+      {/* Main Canvas Workspace with Collapsible Floating Toolbar */}
       <div className="flex-1 overflow-hidden relative flex">
-        {/* Formatting Toolbar */}
-        <aside
-          aria-label="Editor Formatting Toolbar"
-          className="absolute left-2 sm:left-4 top-1/2 -translate-y-1/2 z-30 flex flex-col items-center gap-0.5 p-1 rounded-xl bg-white/90 dark:bg-[#202124]/90 border border-gray-200/60 dark:border-gray-800/80 shadow-md backdrop-blur-md select-none transition-all"
-        >
-          {/* Knot Insertion */}
+        {/* Collapsible Formatting & Ink Toolbar */}
+        {!toolbarOpen ? (
           <button
             type="button"
-            onClick={() => insertSnippet('=== knot_name ===\nScene content goes here...')}
-            className="p-2 rounded-xl text-amber-600 dark:text-amber-400 hover:bg-amber-500/15 transition-colors"
-            title="Insert Knot into Canvas"
+            onClick={() => toggleToolbar(true)}
+            aria-label="Open Formatting & Ink Tools"
+            title="Open Formatting & Ink Tools"
+            className="absolute left-2.5 sm:left-3 top-1/2 -translate-y-1/2 z-30 flex flex-col items-center gap-1 p-2 rounded-2xl bg-[var(--bg-surface)]/95 border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-amber-500 shadow-md backdrop-blur-md select-none transition-all hover:scale-105"
           >
-            <GitBranch className="w-4 h-4" />
+            <SlidersHorizontal className="w-4 h-4" />
+            <ChevronRight className="w-3 h-3 opacity-60" />
           </button>
-
-          {/* Choice Insertion */}
-          <button
-            type="button"
-            onClick={() => insertSnippet('* [Choice branch option] -> target_knot')}
-            className="p-2 rounded-xl text-sky-600 dark:text-sky-400 hover:bg-sky-500/15 transition-colors"
-            title="Insert Choice into Canvas"
+        ) : (
+          <aside
+            aria-label="Editor Formatting Toolbar"
+            className="absolute left-2.5 sm:left-3 top-1/2 -translate-y-1/2 z-30 flex flex-col items-center gap-0.5 p-1 rounded-2xl bg-[var(--bg-surface)]/95 border border-[var(--border-subtle)] shadow-lg backdrop-blur-md select-none transition-all animate-scale-in"
           >
-            <CornerDownRight className="w-4 h-4" />
-          </button>
+            {/* Collapse Button */}
+            <button
+              type="button"
+              onClick={() => toggleToolbar(false)}
+              className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
+              title="Collapse Toolbar"
+              aria-label="Collapse Toolbar"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+            </button>
 
-          {/* AI Co-Writer */}
-          <button
-            type="button"
-            onClick={handleCustomApiAssist}
-            disabled={aiLoading}
-            className="p-2 rounded-xl text-violet-600 dark:text-violet-400 hover:bg-violet-500/15 transition-colors disabled:opacity-50"
-            title="AI Co-Writer (Continue Scene via Custom API)"
-          >
-            <Sparkles className={`w-4 h-4 ${aiLoading ? 'animate-spin' : ''}`} />
-          </button>
+            <div className="w-5 h-px bg-[var(--border-subtle)] my-0.5" />
 
-          {/* Divider */}
-          <div className="w-5 h-px bg-gray-200 dark:bg-gray-700 my-0.5" />
+            {/* Knot Insertion */}
+            <button
+              type="button"
+              onClick={() => insertSnippet('=== knot_name ===\nScene content goes here...')}
+              className="p-1.5 rounded-xl text-amber-600 dark:text-amber-400 hover:bg-amber-500/15 transition-colors"
+              title="Insert Knot into Canvas"
+            >
+              <GitBranch className="w-4 h-4" />
+            </button>
 
-          {/* Text Formatting Controls: Bold, Italic, Underline */}
-          <button
-            type="button"
-            onClick={() => applyFormatting('**')}
-            className="p-2 rounded-xl text-[#5f6368] dark:text-[#9aa0a6] hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
-            title="Bold (**text**)"
-          >
-            <Bold className="w-4 h-4" />
-          </button>
+            {/* Choice Insertion */}
+            <button
+              type="button"
+              onClick={() => insertSnippet('* [Choice branch option] -> target_knot')}
+              className="p-1.5 rounded-xl text-sky-600 dark:text-sky-400 hover:bg-sky-500/15 transition-colors"
+              title="Insert Choice into Canvas"
+            >
+              <CornerDownRight className="w-4 h-4" />
+            </button>
 
-          <button
-            type="button"
-            onClick={() => applyFormatting('*')}
-            className="p-2 rounded-xl text-[#5f6368] dark:text-[#9aa0a6] hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
-            title="Italic (*text*)"
-          >
-            <Italic className="w-4 h-4" />
-          </button>
+            {/* AI Co-Writer */}
+            <button
+              type="button"
+              onClick={handleCustomApiAssist}
+              disabled={aiLoading}
+              className="p-1.5 rounded-xl text-violet-600 dark:text-violet-400 hover:bg-violet-500/15 transition-colors disabled:opacity-50"
+              title="AI Co-Writer (Continue Scene via Custom API)"
+            >
+              <Sparkles className={`w-4 h-4 ${aiLoading ? 'animate-spin' : ''}`} />
+            </button>
 
-          <button
-            type="button"
-            onClick={() => applyFormatting('<u>', '</u>')}
-            className="p-2 rounded-xl text-[#5f6368] dark:text-[#9aa0a6] hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
-            title="Underline (<u>text</u>)"
-          >
-            <Underline className="w-4 h-4" />
-          </button>
+            {/* Divider */}
+            <div className="w-5 h-px bg-[var(--border-subtle)] my-0.5" />
 
-          {/* Divider */}
-          <div className="w-5 h-px bg-gray-200 dark:bg-gray-700 my-0.5" />
+            {/* Text Formatting Controls: Bold, Italic, Underline */}
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => applyFormatting('**')}
+              className="p-1.5 rounded-xl text-[var(--text-secondary)] hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
+              title="Bold (**text**)"
+            >
+              <Bold className="w-4 h-4" />
+            </button>
 
-          {/* Alignment */}
-          <button
-            type="button"
-            onClick={() => setTextAlign('left')}
-            className={`p-2 rounded-xl transition-colors ${
-              textAlign === 'left'
-                ? 'bg-amber-500/20 text-amber-600 dark:text-amber-400 font-bold'
-                : 'text-[#5f6368] dark:text-[#9aa0a6] hover:bg-black/5 dark:hover:bg-white/10'
-            }`}
-            title="Align Left"
-          >
-            <AlignLeft className="w-4 h-4" />
-          </button>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => applyFormatting('*')}
+              className="p-1.5 rounded-xl text-[var(--text-secondary)] hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
+              title="Italic (*text*)"
+            >
+              <Italic className="w-4 h-4" />
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setTextAlign('center')}
-            className={`p-2 rounded-xl transition-colors ${
-              textAlign === 'center'
-                ? 'bg-amber-500/20 text-amber-600 dark:text-amber-400 font-bold'
-                : 'text-[#5f6368] dark:text-[#9aa0a6] hover:bg-black/5 dark:hover:bg-white/10'
-            }`}
-            title="Align Center"
-          >
-            <AlignCenter className="w-4 h-4" />
-          </button>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => applyFormatting('<u>', '</u>')}
+              className="p-1.5 rounded-xl text-[var(--text-secondary)] hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
+              title="Underline (<u>text</u>)"
+            >
+              <Underline className="w-4 h-4" />
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setTextAlign('right')}
-            className={`p-2 rounded-xl transition-colors ${
-              textAlign === 'right'
-                ? 'bg-amber-500/20 text-amber-600 dark:text-amber-400 font-bold'
-                : 'text-[#5f6368] dark:text-[#9aa0a6] hover:bg-black/5 dark:hover:bg-white/10'
-            }`}
-            title="Align Right"
-          >
-            <AlignRight className="w-4 h-4" />
-          </button>
+            {/* Divider */}
+            <div className="w-5 h-px bg-[var(--border-subtle)] my-0.5" />
 
-          {/* Divider */}
-          <div className="w-5 h-px bg-gray-200 dark:bg-gray-700 my-0.5" />
+            {/* Alignment */}
+            <button
+              type="button"
+              onClick={() => setTextAlign('left')}
+              className={`p-1.5 rounded-xl transition-colors ${
+                textAlign === 'left'
+                  ? 'bg-amber-500/20 text-amber-600 dark:text-amber-400 font-bold'
+                  : 'text-[var(--text-secondary)] hover:bg-black/5 dark:hover:bg-white/10'
+              }`}
+              title="Align Left"
+            >
+              <AlignLeft className="w-4 h-4" />
+            </button>
 
-          {/* Font Size Adjusters */}
-          <button
-            type="button"
-            onClick={() => setFontSize((prev) => Math.min(prev + 1, 28))}
-            className="p-1.5 rounded-lg text-[#5f6368] dark:text-[#9aa0a6] hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
-            title="Increase Font Size"
-          >
-            <Plus className="w-3.5 h-3.5" />
-          </button>
+            <button
+              type="button"
+              onClick={() => setTextAlign('center')}
+              className={`p-1.5 rounded-xl transition-colors ${
+                textAlign === 'center'
+                  ? 'bg-amber-500/20 text-amber-600 dark:text-amber-400 font-bold'
+                  : 'text-[var(--text-secondary)] hover:bg-black/5 dark:hover:bg-white/10'
+              }`}
+              title="Align Center"
+            >
+              <AlignCenter className="w-4 h-4" />
+            </button>
 
-          <span className="text-[10px] font-mono text-[#5f6368] dark:text-[#9aa0a6]">
-            {fontSize}
-          </span>
+            <button
+              type="button"
+              onClick={() => setTextAlign('right')}
+              className={`p-1.5 rounded-xl transition-colors ${
+                textAlign === 'right'
+                  ? 'bg-amber-500/20 text-amber-600 dark:text-amber-400 font-bold'
+                  : 'text-[var(--text-secondary)] hover:bg-black/5 dark:hover:bg-white/10'
+              }`}
+              title="Align Right"
+            >
+              <AlignRight className="w-4 h-4" />
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setFontSize((prev) => Math.max(prev - 1, 12))}
-            className="p-1.5 rounded-lg text-[#5f6368] dark:text-[#9aa0a6] hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
-            title="Decrease Font Size"
-          >
-            <Minus className="w-3.5 h-3.5" />
-          </button>
-        </aside>
+            {/* Divider */}
+            <div className="w-5 h-px bg-[var(--border-subtle)] my-0.5" />
+
+            {/* Font Size Adjusters */}
+            <button
+              type="button"
+              onClick={() => setFontSize((prev) => Math.min(prev + 1, 28))}
+              className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
+              title="Increase Font Size"
+            >
+              <Plus className="w-3.5 h-3.5" />
+            </button>
+
+            <span className="text-[10px] font-mono text-[var(--text-secondary)]">
+              {fontSize}
+            </span>
+
+            <button
+              type="button"
+              onClick={() => setFontSize((prev) => Math.max(prev - 1, 12))}
+              className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
+              title="Decrease Font Size"
+            >
+              <Minus className="w-3.5 h-3.5" />
+            </button>
+          </aside>
+        )}
 
         {/* Canvas Scrollable Workspace - Clean padding avoiding forced vertical scroll */}
         <div
           ref={canvasScrollRef}
           onMouseMove={handleMouseMove}
           onMouseLeave={handleMouseLeave}
-          className="flex-1 overflow-y-auto overflow-x-hidden pl-16 sm:pl-20 pr-4 sm:pr-8 py-3 sm:py-4"
+          className="flex-1 overflow-y-auto overflow-x-hidden pl-2 sm:pl-3 pr-7 sm:pr-8 py-1.5 sm:py-2"
         >
           <div
             ref={cardRef}
-            className="max-w-4xl mx-auto rounded-3xl border shadow-keep transition-all duration-300 p-6 sm:p-8 min-h-full flex flex-col relative bg-white dark:bg-[#202124] border-gray-200/90 dark:border-gray-800 w-full min-w-0 overflow-hidden break-words"
+            className={`w-full rounded-2xl border shadow-keep transition-all duration-300 ${
+              toolbarOpen ? 'pl-14 sm:pl-16' : 'pl-12 sm:pl-14'
+            } pr-5 sm:pr-7 py-4 sm:py-5 min-h-full flex flex-col relative bg-[var(--bg-surface)] border-[var(--border-subtle)] min-w-0 overflow-hidden break-words`}
           >
             {/* Live Collaborator Pointers inside Card */}
             {remoteCollaborators.map((person, index) => {
@@ -1037,22 +1122,28 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
                 e.target.style.height = `${Math.max(28, e.target.scrollHeight)}px`;
               }}
               placeholder="Add a brief logline or synopsis for co-writers..."
-              className="w-full bg-transparent text-xs sm:text-sm text-[#5f6368] dark:text-[#9aa0a6] mt-1.5 pb-2 border-b border-gray-200/70 dark:border-gray-800 focus:outline-none resize-none break-words whitespace-pre-wrap [overflow-wrap:anywhere]"
+              className="w-full bg-transparent text-xs sm:text-sm text-[var(--text-secondary)] mt-1.5 pb-2 border-b border-[var(--border-subtle)]/70 focus:outline-none resize-none break-words whitespace-pre-wrap [overflow-wrap:anywhere]"
             />
 
             {/* Active Chapter Banner & Metadata */}
-            <div className="py-2.5 flex items-center justify-between text-xs text-[#5f6368] dark:text-[#9aa0a6] border-b border-gray-100 dark:border-gray-800/80 mb-4">
+            <div className="py-1.5 flex items-center justify-between gap-2 text-xs text-[var(--text-secondary)] border-b border-[var(--border-subtle)]/70 mb-3">
               <span className="font-semibold text-amber-600 dark:text-amber-400 truncate max-w-[200px] sm:max-w-sm" title={activeChapter.title}>
                 {activeChapter.title}
               </span>
 
-              <span className="text-[11px] opacity-75 truncate max-w-[240px]">
-                Last edited by {story.lastEditedBy?.name || 'Writer'} •{' '}
-                {new Date(story.updatedAt).toLocaleTimeString([], {
-                  hour: '2-digit',
-                  minute: '2-digit',
-                })}
-              </span>
+              <div className="flex items-center gap-3 min-w-0">
+                <span className="hidden sm:inline text-[11px] opacity-75 font-mono">
+                  {chapterStats.words} {chapterStats.words === 1 ? 'word' : 'words'}
+                  {chapterStats.knots > 0 ? ` · ${chapterStats.knots} ${chapterStats.knots === 1 ? 'scene' : 'scenes'}` : ''}
+                </span>
+                <span className="text-[11px] opacity-75 truncate max-w-[240px]">
+                  Last edited by {story.lastEditedBy?.name || 'Writer'} •{' '}
+                  {new Date(story.updatedAt).toLocaleTimeString([], {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}
+                </span>
+              </div>
             </div>
 
             {/* Writing Surface: Sheet View or Raw Textarea */}

@@ -1,4 +1,12 @@
-export type ThemeMode = 'light' | 'dark';
+export type ThemeMode =
+  | 'light'
+  | 'sepia'
+  | 'sage'
+  | 'dark'
+  | 'midnight'
+  | 'nord'
+  | 'forest'
+  | 'plum';
 
 export type StoryAccentColor =
   | 'default'

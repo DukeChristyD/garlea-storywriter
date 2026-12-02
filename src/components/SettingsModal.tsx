@@ -1,18 +1,16 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   X,
   Sliders,
   Bell,
   Database,
   Cpu,
-  Sun,
-  Moon,
-  BookOpen,
   Send,
   CheckCircle2,
   Keyboard,
 } from 'lucide-react';
 import { AppSettings, StoryAccentColor } from '../types/story';
+import { THEMES } from '../constants/themes';
 import { sendDiscordStoryNotification } from '../services/discordService';
 
 interface SettingsModalProps {
@@ -40,6 +38,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [draft, setDraft] = useState<AppSettings>(settings);
   const [testStatus, setTestStatus] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (isOpen) {
+      setDraft(settings);
+    }
+  }, [isOpen, settings]);
+
   if (!isOpen) return null;
 
   const handleSave = () => {
@@ -61,7 +65,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in">
-      <div className="w-full max-w-2xl bg-white dark:bg-[#202124] rounded-3xl border border-gray-200 dark:border-gray-700 shadow-2xl overflow-hidden flex flex-col max-h-[85vh] animate-scale-in">
+      <div className="w-full max-w-2xl bg-[var(--bg-surface)] text-[var(--text-primary)] rounded-3xl border border-[var(--border-subtle)] shadow-2xl overflow-hidden flex flex-col max-h-[85vh] animate-scale-in">
         {/* Header */}
         <div className="px-6 py-4 border-b border-gray-200 dark:border-gray-800 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
@@ -114,36 +118,53 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         <div className="flex-1 overflow-y-auto p-6 space-y-5 text-sm">
           {activeTab === 'appearance' && (
             <div className="space-y-5">
-              {/* Light / Dark Mode */}
+              {/* Studio Color Themes */}
               <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-[#5f6368] dark:text-[#9aa0a6] mb-2">
-                  Color Theme
+                <label className="block text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)] mb-2">
+                  Color Theme ({THEMES.length} Presets)
                 </label>
-                <div className="grid grid-cols-2 gap-3">
-                  <button
-                    type="button"
-                    onClick={() => setDraft({ ...draft, theme: 'light' })}
-                    className={`p-3.5 rounded-2xl border flex items-center gap-3 transition-all ${
-                      draft.theme === 'light'
-                        ? 'border-amber-500 bg-amber-50/70 text-slate-900 font-semibold'
-                        : 'border-gray-200 dark:border-gray-700'
-                    }`}
-                  >
-                    <Sun className="w-5 h-5 text-amber-500" />
-                    <span>Google Keep Light</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDraft({ ...draft, theme: 'dark' })}
-                    className={`p-3.5 rounded-2xl border flex items-center gap-3 transition-all ${
-                      draft.theme === 'dark'
-                        ? 'border-amber-500 bg-amber-500/15 text-white font-semibold'
-                        : 'border-gray-200 dark:border-gray-700'
-                    }`}
-                  >
-                    <Moon className="w-5 h-5 text-amber-400" />
-                    <span>Midnight Dark</span>
-                  </button>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  {THEMES.map((themeItem) => {
+                    const selected = draft.theme === themeItem.id;
+                    return (
+                      <button
+                        key={themeItem.id}
+                        type="button"
+                        onClick={() => setDraft({ ...draft, theme: themeItem.id })}
+                        className={`p-2.5 rounded-2xl border text-left transition-all flex flex-col gap-2 ${
+                          selected
+                            ? 'border-amber-500 ring-2 ring-amber-500/20 bg-amber-500/10'
+                            : 'border-[var(--border-subtle)] hover:border-amber-400/60'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between">
+                          <div className="flex items-center -space-x-1">
+                            <span
+                              className="w-3.5 h-3.5 rounded-full border border-black/15 dark:border-white/20"
+                              style={{ backgroundColor: themeItem.swatches.canvas }}
+                            />
+                            <span
+                              className="w-3.5 h-3.5 rounded-full border border-black/15 dark:border-white/20"
+                              style={{ backgroundColor: themeItem.swatches.surface }}
+                            />
+                            <span
+                              className="w-3.5 h-3.5 rounded-full border border-black/15 dark:border-white/20"
+                              style={{ backgroundColor: themeItem.swatches.accent }}
+                            />
+                          </div>
+                          <span className="text-[9px] uppercase font-bold tracking-wider text-[var(--text-secondary)]">
+                            {themeItem.isDark ? 'Dark' : 'Light'}
+                          </span>
+                        </div>
+                        <div>
+                          <div className="text-xs font-semibold truncate">{themeItem.name}</div>
+                          <div className="text-[10px] text-[var(--text-secondary)] truncate">
+                            {themeItem.tagline}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 

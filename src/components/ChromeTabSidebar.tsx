@@ -140,7 +140,7 @@ export const ChromeTabSidebar: React.FC<ChromeTabSidebarProps> = ({
       <aside
         className={`${
           collapsed ? 'w-[68px]' : 'w-72'
-        } h-full flex-shrink-0 bg-[#eef1f5] dark:bg-[#131417] sepia:bg-[#e8dfc8] border-r border-gray-200/90 dark:border-gray-800 sepia:border-[#d6c7a4] flex flex-col transition-all duration-300 ease-out select-none`}
+        } h-full flex-shrink-0 bg-[var(--bg-sidebar)] border-r border-[var(--border-subtle)] flex flex-col transition-all duration-300 ease-out select-none`}
       >
         {/* Browser Top Chrome Header */}
         <div className="h-14 px-3.5 flex items-center justify-between border-b border-gray-200/70 dark:border-gray-800/80">
