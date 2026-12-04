@@ -137,9 +137,14 @@ export const ChapterList: React.FC<ChapterListProps> = ({
                         </button>
                       </div>
                     ) : (
-                      <span className="text-xs font-semibold truncate text-[#202124] dark:text-[#e8eaed]">
-                        {ch.title}
-                      </span>
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-xs font-semibold truncate text-[#202124] dark:text-[#e8eaed]">
+                          {ch.title}
+                        </span>
+                        <span className="text-[10px] font-mono text-[#5f6368] dark:text-[#9aa0a6] opacity-70 flex-shrink-0">
+                          {ch.content.trim().split(/\s+/).filter(Boolean).length}w
+                        </span>
+                      </div>
                     )}
                   </div>
 

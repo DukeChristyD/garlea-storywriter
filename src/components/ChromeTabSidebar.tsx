@@ -220,7 +220,7 @@ export const ChromeTabSidebar: React.FC<ChromeTabSidebarProps> = ({
                     ? 'bg-amber-50/90 dark:bg-amber-500/15 text-[#202124] dark:text-white shadow-sm ring-1 ring-amber-300/50 dark:ring-amber-500/30 border border-amber-300 dark:border-amber-500/40'
                     : 'text-[#5f6368] dark:text-[#9aa0a6] hover:bg-black/[0.04] dark:hover:bg-white/[0.05]'
                 }`}
-                title={story.title}
+                title={`${story.title || 'Untitled Story'} • ${story.chapters.length} chapters • ${totalWords} words • Updated ${new Date(story.updatedAt).toLocaleDateString()}`}
               >
                 {/* Active Chrome Left Pill Indicator */}
                 {isActive && (
@@ -228,11 +228,36 @@ export const ChromeTabSidebar: React.FC<ChromeTabSidebarProps> = ({
                 )}
 
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <span
-                    className={`w-2.5 h-2.5 rounded-full flex-shrink-0 ${
-                      ACCENT_DOT[story.accentColor || 'default']
-                    }`}
-                  />
+                  <div className="relative w-4 h-4 flex items-center justify-center flex-shrink-0">
+                    <svg className="w-4 h-4 -rotate-90" viewBox="0 0 20 20">
+                      <circle
+                        cx="10"
+                        cy="10"
+                        r="7"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        className="opacity-15"
+                      />
+                      <circle
+                        cx="10"
+                        cy="10"
+                        r="7"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeDasharray={44}
+                        strokeDashoffset={44 - 44 * Math.min(1, totalWords / 2000)}
+                        strokeLinecap="round"
+                        className="text-amber-500 transition-all duration-300"
+                      />
+                    </svg>
+                    <span
+                      className={`absolute w-1.5 h-1.5 rounded-full ${
+                        ACCENT_DOT[story.accentColor || 'default']
+                      }`}
+                    />
+                  </div>
                   {!collapsed && (
                     <div className="min-w-0">
                       <p className="text-xs font-semibold truncate">{story.title || 'Untitled Story'}</p>

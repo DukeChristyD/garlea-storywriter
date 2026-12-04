@@ -1,11 +1,9 @@
 import { Auth, signInAnonymously } from 'firebase/auth';
 import { UserProfile } from '../types/story';
 
-const discordEnv = import.meta.env;
-
 export function beginDiscordSignIn(): void {
-  const clientId = discordEnv.VITE_DISCORD_CLIENT_ID;
-  const configuredRedirectUri = discordEnv.VITE_DISCORD_REDIRECT_URI;
+  const clientId = import.meta.env.VITE_DISCORD_CLIENT_ID?.trim();
+  const configuredRedirectUri = import.meta.env.VITE_DISCORD_REDIRECT_URI?.trim();
   if (!clientId || !configuredRedirectUri) {
     throw new Error('Discord OAuth is not configured. Set VITE_DISCORD_CLIENT_ID and VITE_DISCORD_REDIRECT_URI.');
   }
@@ -42,7 +40,7 @@ export async function completeDiscordSignIn(auth: Auth): Promise<UserProfile | n
   }
   window.history.replaceState(null, document.title, `${window.location.pathname}${window.location.search}`);
 
-  const guildId = discordEnv.VITE_DISCORD_GUILD_ID;
+  const guildId = import.meta.env.VITE_DISCORD_GUILD_ID?.trim();
   if (!guildId) throw new Error('Discord server gate is not configured. Set VITE_DISCORD_GUILD_ID.');
   const headers = { Authorization: `Bearer ${token}` };
   const [userResponse, guildResponse] = await Promise.all([
@@ -166,7 +164,7 @@ export function createDiscordStoryEmbed(payload: DiscordNotificationPayload) {
 export async function sendDiscordStoryNotification(
   payload: DiscordNotificationPayload
 ): Promise<{ ok: boolean; error?: string }> {
-  const url = payload.webhookUrl?.trim() || discordEnv.VITE_GARLEA_WEBHOOK_URL;
+  const url = payload.webhookUrl?.trim() || import.meta.env.VITE_GARLEA_WEBHOOK_URL?.trim();
   if (!url) {
     return { ok: false, error: 'No Discord Webhook URL configured.' };
   }
@@ -209,7 +207,7 @@ export async function sendGarleaPublishWebhook(
   legacyChapterTitle?: string,
   legacyAuthorName?: string
 ): Promise<void> {
-  const url = discordEnv.VITE_GARLEA_WEBHOOK_URL;
+  const url = import.meta.env.VITE_GARLEA_WEBHOOK_URL?.trim();
   if (!url) throw new Error('VITE_GARLEA_WEBHOOK_URL is not configured.');
 
   const payload: DiscordNotificationPayload =

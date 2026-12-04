@@ -1,13 +1,15 @@
-import React, { useMemo, useRef, useCallback } from 'react';
-import { X, Download, ZoomIn, ZoomOut } from 'lucide-react';
+import React, { useMemo, useRef, useCallback, useState, useEffect } from 'react';
+import { X, Download, ZoomIn, ZoomOut, Maximize2, RotateCcw } from 'lucide-react';
 import { Chapter } from '../types/story';
 import { parseInkChapter, ParsedInkStory, InkNode } from '../services/inkEngine';
+import { useModalAccessibility } from '../hooks/useModalAccessibility';
 
 interface FlowchartExportModalProps {
   isOpen: boolean;
   onClose: () => void;
   storyTitle: string;
   chapters: Chapter[];
+  onJumpToKnot?: (chapterId: string, knotName: string, lineIdx: number) => void;
 }
 
 interface LayoutNode {
@@ -18,6 +20,7 @@ interface LayoutNode {
   w: number;
   h: number;
   isEnd: boolean;
+  role: 'start' | 'hub' | 'converge' | 'end' | 'orphan' | 'scene';
   paragraphPreview: string;
 }
 
@@ -50,6 +53,17 @@ function layoutFlowchart(parsed: ParsedInkStory): { nodes: LayoutNode[]; edges: 
         levels.set(choice.target, currentLevel + 1);
         queue.push(choice.target);
       }
+    }
+  }
+
+  // Track reachable nodes & degree counts for node role coloring
+  const reachable = new Set<string>(levels.keys());
+  const incomingCount: Record<string, number> = {};
+  for (const name of nodeNames) {
+    const node = parsed.nodes[name];
+    if (!node) continue;
+    for (const c of node.choices) {
+      incomingCount[c.target] = (incomingCount[c.target] || 0) + 1;
     }
   }
 
@@ -88,6 +102,20 @@ function layoutFlowchart(parsed: ParsedInkStory): { nodes: LayoutNode[]; edges: 
       const x = PADDING + idx * (NODE_W + GAP_X) + (totalWidth < 600 ? (600 - totalWidth) / 2 : 0);
       const y = PADDING + level * (NODE_H + GAP_Y);
       posMap.set(name, { x, y });
+      const outgoing = node?.choices.length || 0;
+      const incoming = incomingCount[name] || 0;
+      const role: LayoutNode['role'] =
+        name === parsed.startNode
+          ? 'start'
+          : !reachable.has(name)
+          ? 'orphan'
+          : node?.isEnd
+          ? 'end'
+          : outgoing >= 3
+          ? 'hub'
+          : incoming >= 3
+          ? 'converge'
+          : 'scene';
       layoutNodes.push({
         id: name,
         label: name.replace(/_/g, ' '),
@@ -96,6 +124,7 @@ function layoutFlowchart(parsed: ParsedInkStory): { nodes: LayoutNode[]; edges: 
         w: NODE_W,
         h: NODE_H,
         isEnd: node?.isEnd || false,
+        role,
         paragraphPreview: node?.paragraphs.slice(0, 2).join(' ').slice(0, 60) || '',
       });
     });
@@ -189,9 +218,24 @@ export const FlowchartExportModal: React.FC<FlowchartExportModalProps> = ({
   onClose,
   storyTitle,
   chapters,
+  onJumpToKnot,
 }) => {
+  const modalRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
-  const [scale, setScale] = React.useState(1);
+  const [scale, setScale] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [isPanning, setIsPanning] = useState(false);
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
+  const dragStartRef = useRef<{ x: number; y: number; panX: number; panY: number; moved: boolean }>({
+    x: 0,
+    y: 0,
+    panX: 0,
+    panY: 0,
+    moved: false,
+  });
+
+  useModalAccessibility(isOpen, onClose, modalRef);
 
   const layout = useMemo(() => {
     // Parse all chapters and merge their nodes
@@ -210,6 +254,72 @@ export const FlowchartExportModal: React.FC<FlowchartExportModalProps> = ({
 
     return layoutFlowchart({ nodes: mergedNodes, startNode });
   }, [chapters]);
+
+  const relatedNodes = useMemo(() => {
+    if (!hoveredNodeId) return null;
+    const related = new Set<string>([hoveredNodeId]);
+    // BFS upstream & downstream
+    const downQueue = [hoveredNodeId];
+    while (downQueue.length > 0) {
+      const curr = downQueue.shift()!;
+      for (const edge of layout.edges) {
+        if (edge.from === curr && !related.has(edge.to)) {
+          related.add(edge.to);
+          downQueue.push(edge.to);
+        }
+      }
+    }
+    const upQueue = [hoveredNodeId];
+    while (upQueue.length > 0) {
+      const curr = upQueue.shift()!;
+      for (const edge of layout.edges) {
+        if (edge.to === curr && !related.has(edge.from)) {
+          related.add(edge.from);
+          upQueue.push(edge.from);
+        }
+      }
+    }
+    return related;
+  }, [hoveredNodeId, layout.edges]);
+
+  const knotLocationMap = useMemo(() => {
+    const map = new Map<string, { chapterId: string; lineIdx: number }>();
+    for (const ch of chapters) {
+      const lines = ch.content.split('\n');
+      lines.forEach((line, lineIdx) => {
+        const match = line.trim().match(/^={2,}\s*(.+?)\s*=*$/);
+        if (match && match[1].trim().length > 0 && !/^=+$/.test(match[1].trim()) && !map.has(match[1].trim())) {
+          map.set(match[1].trim(), { chapterId: ch.id, lineIdx });
+        }
+      });
+    }
+    return map;
+  }, [chapters]);
+
+  const handleFitToView = useCallback(() => {
+    const container = canvasRef.current;
+    if (!container || layout.width === 0 || layout.height === 0) {
+      setScale(1);
+      setPan({ x: 0, y: 0 });
+      return;
+    }
+    const rect = container.getBoundingClientRect();
+    const fitScale = Math.min(
+      Math.max(Math.min((rect.width - 40) / layout.width, (rect.height - 40) / layout.height), 0.35),
+      1.35
+    );
+    setScale(Number(fitScale.toFixed(2)));
+    setPan({
+      x: Math.max(0, (rect.width - layout.width * fitScale) / 2),
+      y: Math.max(0, (rect.height - layout.height * fitScale) / 2),
+    });
+  }, [layout.width, layout.height]);
+
+  useEffect(() => {
+    if (isOpen) {
+      window.setTimeout(handleFitToView, 30);
+    }
+  }, [isOpen, handleFitToView]);
 
   const excalidrawJson = useMemo(() => buildExcalidrawJson(layout, storyTitle), [layout, storyTitle]);
 
@@ -238,8 +348,18 @@ export const FlowchartExportModal: React.FC<FlowchartExportModalProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in">
-      <div className="w-full max-w-6xl h-[88vh] bg-white dark:bg-[#202124] rounded-3xl border border-gray-200 dark:border-gray-700 shadow-2xl flex flex-col overflow-hidden animate-scale-in">
+    <div
+      className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in"
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Story Flowchart"
+    >
+      <div
+        ref={modalRef}
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-6xl h-[88vh] bg-white dark:bg-[#202124] rounded-3xl border border-gray-200 dark:border-gray-700 shadow-2xl flex flex-col overflow-hidden animate-scale-in"
+      >
         {/* Header */}
         <div className="px-6 py-4 border-b border-gray-200 dark:border-gray-800 flex items-center justify-between flex-shrink-0">
           <div className="flex items-center gap-3">
@@ -286,36 +406,101 @@ export const FlowchartExportModal: React.FC<FlowchartExportModalProps> = ({
           </div>
         </div>
 
-        {/* Zoom Controls */}
-        <div className="px-6 py-2 border-b border-gray-100 dark:border-gray-800/80 flex items-center gap-2 bg-[#f8f9fa] dark:bg-[#17181b]">
+        {/* Zoom & Pan Controls */}
+        <div className="px-6 py-2 border-b border-gray-100 dark:border-gray-800/80 flex flex-wrap items-center gap-2 bg-[#f8f9fa] dark:bg-[#17181b]">
           <button
-            onClick={() => setScale((s) => Math.min(s + 0.15, 2.5))}
+            onClick={() => setScale((s) => Math.min(Number((s + 0.15).toFixed(2)), 2.5))}
             className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 text-[#5f6368] dark:text-[#9aa0a6]"
             title="Zoom In"
+            aria-label="Zoom In"
           >
             <ZoomIn className="w-4 h-4" />
           </button>
-          <span className="text-xs font-mono text-[#5f6368] dark:text-[#9aa0a6] min-w-[40px] text-center">
+          <span className="text-xs font-mono text-[#5f6368] dark:text-[#9aa0a6] min-w-[44px] text-center tabular-nums">
             {Math.round(scale * 100)}%
           </span>
           <button
-            onClick={() => setScale((s) => Math.max(s - 0.15, 0.3))}
+            onClick={() => setScale((s) => Math.max(Number((s - 0.15).toFixed(2)), 0.3))}
             className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 text-[#5f6368] dark:text-[#9aa0a6]"
             title="Zoom Out"
+            aria-label="Zoom Out"
           >
             <ZoomOut className="w-4 h-4" />
           </button>
-          <span className="text-[11px] text-[#5f6368] dark:text-[#9aa0a6] ml-2">
-            Scroll to pan • Export to open in Excalidraw
+          <button
+            onClick={handleFitToView}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 text-[11px] font-medium text-[#5f6368] dark:text-[#9aa0a6]"
+            title="Fit Flowchart to View"
+          >
+            <Maximize2 className="w-3.5 h-3.5" />
+            <span>Fit</span>
+          </button>
+          <button
+            onClick={() => {
+              setScale(1);
+              setPan({ x: 0, y: 0 });
+            }}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 text-[11px] font-medium text-[#5f6368] dark:text-[#9aa0a6]"
+            title="Reset Zoom & Pan"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Reset</span>
+          </button>
+          <span className="text-[11px] text-[#5f6368] dark:text-[#9aa0a6] ml-auto">
+            Drag to pan • Wheel to zoom • Click a knot to jump to it in the editor
           </span>
         </div>
 
-        {/* SVG Canvas */}
-        <div className="flex-1 overflow-auto bg-[#fbfbf9] dark:bg-[#17181b]">
+        {/* Interactive Pan & Zoom SVG Canvas */}
+        <div
+          ref={canvasRef}
+          onWheel={(e) => {
+            e.preventDefault();
+            const delta = e.deltaY < 0 ? 0.1 : -0.1;
+            setScale((s) => Math.min(Math.max(Number((s + delta).toFixed(2)), 0.3), 2.5));
+          }}
+          onMouseDown={(e) => {
+            if (e.button !== 0) return;
+            setIsPanning(true);
+            dragStartRef.current = {
+              x: e.clientX,
+              y: e.clientY,
+              panX: pan.x,
+              panY: pan.y,
+              moved: false,
+            };
+          }}
+          onMouseMove={(e) => {
+            if (!isPanning) return;
+            const dx = e.clientX - dragStartRef.current.x;
+            const dy = e.clientY - dragStartRef.current.y;
+            if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
+              dragStartRef.current.moved = true;
+            }
+            setPan({
+              x: dragStartRef.current.panX + dx,
+              y: dragStartRef.current.panY + dy,
+            });
+          }}
+          onMouseUp={() => setIsPanning(false)}
+          onMouseLeave={() => setIsPanning(false)}
+          className={`flex-1 overflow-hidden relative bg-[#fbfbf9] dark:bg-[#17181b] ${
+            isPanning ? 'cursor-grabbing' : 'cursor-grab'
+          }`}
+        >
+          <div
+            style={{
+              transform: `translate(${pan.x}px, ${pan.y}px) scale(${scale})`,
+              transformOrigin: '0 0',
+              width: layout.width,
+              height: layout.height,
+            }}
+            className="transition-transform duration-75 ease-out"
+          >
           <svg
             ref={svgRef}
-            width={layout.width * scale}
-            height={layout.height * scale}
+            width={layout.width}
+            height={layout.height}
             viewBox={`0 0 ${layout.width} ${layout.height}`}
             xmlns="http://www.w3.org/2000/svg"
             className="select-none"
@@ -339,15 +524,19 @@ export const FlowchartExportModal: React.FC<FlowchartExportModalProps> = ({
               const midX = (edge.fromX + edge.toX) / 2;
               const midY = (edge.fromY + edge.toY) / 2;
               const controlY = edge.fromY + (edge.toY - edge.fromY) * 0.5;
+              const isHighlighted =
+                relatedNodes !== null &&
+                relatedNodes.has(edge.from) &&
+                relatedNodes.has(edge.to);
               return (
-                <g key={`edge-${idx}`}>
+                <g key={`edge-${idx}`} opacity={relatedNodes && !isHighlighted ? 0.2 : 1}>
                   <path
                     d={`M ${edge.fromX} ${edge.fromY} C ${edge.fromX} ${controlY}, ${edge.toX} ${controlY}, ${edge.toX} ${edge.toY}`}
                     fill="none"
-                    stroke="#9ca3af"
-                    strokeWidth="2"
+                    stroke={isHighlighted ? '#f59e0b' : '#9ca3af'}
+                    strokeWidth={isHighlighted ? '2.5' : '2'}
                     markerEnd="url(#arrowhead)"
-                    className="dark:stroke-gray-600"
+                    className={isHighlighted ? '' : 'dark:stroke-gray-600'}
                   />
                   {edge.label && edge.label !== 'Continue' && (
                     <text
@@ -366,8 +555,50 @@ export const FlowchartExportModal: React.FC<FlowchartExportModalProps> = ({
             })}
 
             {/* Nodes */}
-            {layout.nodes.map((node) => (
-              <g key={node.id}>
+            {layout.nodes.map((node) => {
+              const loc = knotLocationMap.get(node.id);
+              const isHovered = hoveredNodeId === node.id;
+              const isDimmed = relatedNodes !== null && !relatedNodes.has(node.id);
+              const roleStroke =
+                isHovered
+                  ? '#f59e0b'
+                  : node.role === 'start'
+                  ? '#10b981'
+                  : node.role === 'hub'
+                  ? '#6366f1'
+                  : node.role === 'converge'
+                  ? '#0ea5e9'
+                  : node.role === 'orphan'
+                  ? '#f97316'
+                  : node.isEnd
+                  ? '#ef4444'
+                  : '#3b82f6';
+              const roleFill =
+                node.role === 'start'
+                  ? '#ecfdf5'
+                  : node.role === 'hub'
+                  ? '#eef2ff'
+                  : node.role === 'orphan'
+                  ? '#fff7ed'
+                  : node.isEnd
+                  ? '#fef2f2'
+                  : '#eff6ff';
+              return (
+              <g
+                key={node.id}
+                opacity={isDimmed ? 0.25 : 1}
+                onMouseEnter={() => setHoveredNodeId(node.id)}
+                onMouseLeave={() => setHoveredNodeId(null)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (dragStartRef.current.moved) return;
+                  if (onJumpToKnot && loc) {
+                    onJumpToKnot(loc.chapterId, node.id, loc.lineIdx);
+                    onClose();
+                  }
+                }}
+                className={onJumpToKnot && loc ? 'cursor-pointer' : 'cursor-default'}
+              >
                 <rect
                   x={node.x}
                   y={node.y}
@@ -375,10 +606,11 @@ export const FlowchartExportModal: React.FC<FlowchartExportModalProps> = ({
                   height={node.h}
                   rx="12"
                   ry="12"
-                  fill={node.isEnd ? '#fef2f2' : '#eff6ff'}
-                  stroke={node.isEnd ? '#ef4444' : '#3b82f6'}
-                  strokeWidth="2"
-                  className="dark:fill-[#1e1e2e] dark:stroke-blue-500"
+                  fill={roleFill}
+                  stroke={roleStroke}
+                  strokeWidth={isHovered ? '3' : '2'}
+                  strokeDasharray={node.role === 'orphan' ? '5 4' : undefined}
+                  className="dark:fill-[#1e1e2e] transition-all"
                 />
                 <text
                   x={node.x + node.w / 2}
@@ -417,8 +649,10 @@ export const FlowchartExportModal: React.FC<FlowchartExportModalProps> = ({
                   </text>
                 )}
               </g>
-            ))}
+              );
+            })}
           </svg>
+          </div>
         </div>
       </div>
     </div>

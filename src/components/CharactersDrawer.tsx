@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { X, UserPlus, Trash2, Users, Sparkles, PanelRightClose, AlertCircle } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { X, UserPlus, Trash2, Users, Sparkles, PanelRightClose, AlertCircle, StickyNote } from 'lucide-react';
 import { CharacterProfile, StoryAccentColor } from '../types/story';
 
 interface CharactersDrawerProps {
@@ -60,6 +60,22 @@ export const CharactersDrawer: React.FC<CharactersDrawerProps> = ({
   const [bio, setBio] = useState('');
   const [accentColor, setAccentColor] = useState<StoryAccentColor>('amber');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<'cast' | 'scratchpad'>('cast');
+  const [scratchpad, setScratchpad] = useState<string>(() => {
+    try {
+      return localStorage.getItem('garlea_story_bible_scratchpad_v1') || '';
+    } catch {
+      return '';
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('garlea_story_bible_scratchpad_v1', scratchpad);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [scratchpad]);
 
   // When collapsed: render sleek slim edge toggle on the right (hidden if any side panel is open)
   if (!isOpen) {
@@ -143,7 +159,7 @@ export const CharactersDrawer: React.FC<CharactersDrawerProps> = ({
               <Users className="w-4 h-4" />
             </div>
             <div>
-              <h3 className="font-bold text-sm">Story Characters</h3>
+              <h3 className="font-bold text-sm">Story Bible</h3>
               <p className="text-[11px] text-[#5f6368] dark:text-[#9aa0a6]">
                 {characters.length} cast {characters.length === 1 ? 'member' : 'members'}
               </p>
@@ -158,6 +174,48 @@ export const CharactersDrawer: React.FC<CharactersDrawerProps> = ({
           </button>
         </div>
 
+        {/* Story Bible Tabs: Cast (@) | Scratchpad */}
+        <div className="px-3.5 pt-2.5 pb-2 border-b border-gray-200/80 dark:border-gray-800 flex items-center gap-1.5 bg-[#f8f9fa] dark:bg-[#17181b]">
+          <button
+            type="button"
+            onClick={() => setActiveTab('cast')}
+            className={`flex-1 py-1.5 px-2.5 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors ${
+              activeTab === 'cast'
+                ? 'bg-amber-500 text-white shadow-sm'
+                : 'text-[#5f6368] dark:text-[#9aa0a6] hover:bg-black/5 dark:hover:bg-white/10'
+            }`}
+          >
+            <Users className="w-3.5 h-3.5" />
+            <span>Cast (@)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('scratchpad')}
+            className={`flex-1 py-1.5 px-2.5 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors ${
+              activeTab === 'scratchpad'
+                ? 'bg-amber-500 text-white shadow-sm'
+                : 'text-[#5f6368] dark:text-[#9aa0a6] hover:bg-black/5 dark:hover:bg-white/10'
+            }`}
+          >
+            <StickyNote className="w-3.5 h-3.5" />
+            <span>Lore &amp; Notes</span>
+          </button>
+        </div>
+
+        {activeTab === 'scratchpad' ? (
+          <div className="flex-1 p-4 flex flex-col gap-2">
+            <p className="text-[11px] text-[#5f6368] dark:text-[#9aa0a6]">
+              Persistent world-building notes, locations, and Ink flag reminders:
+            </p>
+            <textarea
+              value={scratchpad}
+              onChange={(e) => setScratchpad(e.target.value)}
+              placeholder="Write lore notes, location details, faction rules, or Ink variable reminders..."
+              className="flex-1 w-full p-3.5 rounded-2xl bg-black/[0.03] dark:bg-white/[0.04] border border-gray-200/80 dark:border-gray-700/80 text-xs leading-relaxed resize-none focus:outline-none focus:ring-2 focus:ring-amber-500/40"
+            />
+          </div>
+        ) : (
+          <>
         {/* Action Button: + Add Character (opens Pop-up Form) */}
         <div className="p-3.5 border-b border-gray-200/80 dark:border-gray-800 bg-[#f8f9fa] dark:bg-[#17181b]">
           <button
@@ -221,6 +279,8 @@ export const CharactersDrawer: React.FC<CharactersDrawerProps> = ({
             ))
           )}
         </div>
+          </>
+        )}
       </div>
 
       {/* Pop-up Modal to Add Character */}

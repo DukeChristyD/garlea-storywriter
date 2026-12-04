@@ -44,6 +44,7 @@ interface ChapterCollaborationOptions {
 export class ChapterCollaboration {
   readonly doc = new Y.Doc();
   readonly text: Y.Text;
+  readonly undoManager: Y.UndoManager;
   private saveTimer: number | null = null;
   private stopped = false;
   private unsubscribeRemote: (() => void) | null = null;
@@ -55,6 +56,10 @@ export class ChapterCollaboration {
 
   constructor(private options: ChapterCollaborationOptions) {
     this.text = this.doc.getText('content');
+    this.undoManager = new Y.UndoManager(this.text, {
+      captureTimeout: 400,
+      trackedOrigins: new Set([null]),
+    });
     this.doc.on('update', (updateBytes: Uint8Array, origin: unknown) => {
       if (this.stopped) return;
       options.onContentChange(this.text.toString());
@@ -64,6 +69,26 @@ export class ChapterCollaboration {
 
     this.subscribeToRemoteSnapshot();
     this.subscribeToRealtimeUpdates();
+  }
+
+  undo(): boolean {
+    if (!this.undoManager.canUndo()) return false;
+    this.undoManager.undo();
+    return true;
+  }
+
+  redo(): boolean {
+    if (!this.undoManager.canRedo()) return false;
+    this.undoManager.redo();
+    return true;
+  }
+
+  canUndo(): boolean {
+    return this.undoManager.canUndo();
+  }
+
+  canRedo(): boolean {
+    return this.undoManager.canRedo();
   }
 
   setText(content: string): void {
@@ -111,7 +136,7 @@ export class ChapterCollaboration {
             Y.applyUpdate(this.doc, state, 'remote');
           }
         } else if (!this.initialized && this.options.initialContent) {
-          this.doc.transact(() => this.text.insert(0, this.options.initialContent));
+          this.doc.transact(() => this.text.insert(0, this.options.initialContent), 'init');
         }
         this.initialized = true;
         this.options.onContentChange(this.text.toString());
@@ -191,6 +216,7 @@ export class ChapterCollaboration {
     void this.saveSnapshot();
     this.unsubscribeRemote?.();
     this.unsubscribeRealtimeUpdates?.();
+    this.undoManager.destroy();
     this.doc.destroy();
   }
 }

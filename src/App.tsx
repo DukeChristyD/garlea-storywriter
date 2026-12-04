@@ -18,6 +18,9 @@ import {
   Check,
   Palette,
   Sliders,
+  Keyboard,
+  Search,
+  Menu,
 } from 'lucide-react';
 import { THEMES, getThemeDefinition, isDarkTheme } from './constants/themes';
 import {
@@ -63,6 +66,11 @@ import { SyncConflictModal } from './components/SyncConflictModal';
 import { InkPlaytestModal } from './components/InkPlaytestModal';
 import { FlowchartExportModal } from './components/FlowchartExportModal';
 import { SettingsModal } from './components/SettingsModal';
+import { CommandPaletteModal } from './components/CommandPaletteModal';
+import { ShortcutsModal } from './components/ShortcutsModal';
+import { AmbientSprintWidget } from './components/AmbientSprintWidget';
+import { SplitPlaytestPane } from './components/SplitPlaytestPane';
+import { ExportStudioModal } from './components/ExportStudioModal';
 import { ConfirmationModal } from './components/ConfirmationModal';
 import {
   ChapterCollaboration,
@@ -91,7 +99,14 @@ export function App() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [playtestOpen, setPlaytestOpen] = useState(false);
   const [flowchartOpen, setFlowchartOpen] = useState(false);
+  const [splitPlaytestOpen, setSplitPlaytestOpen] = useState(false);
+  const [exportStudioOpen, setExportStudioOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [findOpen, setFindOpen] = useState(false);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [highlightedLineIdx, setHighlightedLineIdx] = useState<number | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [viewMode, setViewMode] = useState<'sheet' | 'raw'>('sheet');
   const [previewDropdownOpen, setPreviewDropdownOpen] = useState(false);
@@ -142,22 +157,28 @@ export function App() {
   const [announceModalOpen, setAnnounceModalOpen] = useState(false);
   const [storyToDelete, setStoryToDelete] = useState<Story | null>(null);
 
-  // React Toast State
-  const [toast, setToast] = useState<{
-    id: string;
-    message: string;
-    type: 'success' | 'info' | 'error' | 'warning';
-  } | null>(null);
+  // React Toast Queue State
+  const [toasts, setToasts] = useState<
+    Array<{
+      id: string;
+      message: string;
+      type: 'success' | 'info' | 'error' | 'warning';
+    }>
+  >([]);
+
+  // Local Undo/Redo fallback stacks when Yjs collaboration is inactive
+  const localHistoryRef = useRef<Record<string, { undo: string[]; redo: string[] }>>({});
+  const [historyTick, setHistoryTick] = useState(0);
 
   const activeStoryRef = useRef<Story | null>(null);
   const unsavedRef = useRef<boolean>(false);
 
   const showToast = useCallback(
     (msg: string, type: 'success' | 'info' | 'error' | 'warning' = 'success') => {
-      const id = `toast_${Date.now()}`;
-      setToast({ id, message: msg, type });
+      const id = `toast_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      setToasts((prev) => [...prev.slice(-2), { id, message: msg, type }]);
       setTimeout(() => {
-        setToast((prev) => (prev?.id === id ? null : prev));
+        setToasts((prev) => prev.filter((t) => t.id !== id));
       }, 4000);
     },
     []
@@ -394,18 +415,175 @@ export function App() {
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
-  // Keyboard shortcuts: Alt+Tab / Alt+Enter for Fullscreen, Ctrl/Cmd+S for Save & Sync
+  const updateChapterContentById = useCallback(
+    (chapterId: string, content: string, recordLocalHistory = true) => {
+      if (!activeStoryRef.current || !user) return;
+      if (chapterId === activeChapter?.id && collaborationRef.current) {
+        collaborationRef.current.setText(content);
+        setHistoryTick((t) => t + 1);
+        return;
+      }
+
+      const prevChapter = activeStoryRef.current.chapters.find((c) => c.id === chapterId);
+      if (recordLocalHistory && prevChapter && prevChapter.content !== content) {
+        const entry = localHistoryRef.current[chapterId] || { undo: [], redo: [] };
+        entry.undo = [...entry.undo.slice(-49), prevChapter.content];
+        entry.redo = [];
+        localHistoryRef.current[chapterId] = entry;
+        setHistoryTick((t) => t + 1);
+      }
+
+      setStories((prev) => {
+        const next = prev.map((s) =>
+          s.id === activeStoryRef.current?.id
+            ? {
+                ...s,
+                updatedAt: Date.now(),
+                lastEditedBy: { uid: user.uid, name: user.displayName, email: user.email },
+                chapters: s.chapters.map((c) =>
+                  c.id === chapterId
+                    ? {
+                        ...c,
+                        content,
+                        updatedAt: Date.now(),
+                        updatedBy: user.displayName || 'Writer',
+                      }
+                    : c
+                ),
+              }
+            : s
+        );
+        saveLocalStories(next);
+        return next;
+      });
+      setDraftDirtyIds((ids) =>
+        activeStoryRef.current && !ids.includes(activeStoryRef.current.id)
+          ? [...ids, activeStoryRef.current.id]
+          : ids
+      );
+      setHasUnsavedChanges(true);
+    },
+    [activeChapter?.id, user]
+  );
+
+  const handleUndo = useCallback(() => {
+    if (!activeChapter) return;
+    if (collaborationRef.current) {
+      if (collaborationRef.current.undo()) {
+        setHistoryTick((t) => t + 1);
+        showToast('Undid last edit', 'info');
+      }
+      return;
+    }
+    const entry = localHistoryRef.current[activeChapter.id];
+    if (!entry || entry.undo.length === 0) return;
+    const previous = entry.undo[entry.undo.length - 1];
+    entry.undo = entry.undo.slice(0, -1);
+    entry.redo = [...entry.redo, activeChapter.content];
+    updateChapterContentById(activeChapter.id, previous, false);
+    setHistoryTick((t) => t + 1);
+    showToast('Undid last edit', 'info');
+  }, [activeChapter, showToast, updateChapterContentById]);
+
+  const handleRedo = useCallback(() => {
+    if (!activeChapter) return;
+    if (collaborationRef.current) {
+      if (collaborationRef.current.redo()) {
+        setHistoryTick((t) => t + 1);
+        showToast('Redid edit', 'info');
+      }
+      return;
+    }
+    const entry = localHistoryRef.current[activeChapter.id];
+    if (!entry || entry.redo.length === 0) return;
+    const nextContent = entry.redo[entry.redo.length - 1];
+    entry.redo = entry.redo.slice(0, -1);
+    entry.undo = [...entry.undo, activeChapter.content];
+    updateChapterContentById(activeChapter.id, nextContent, false);
+    setHistoryTick((t) => t + 1);
+    showToast('Redid edit', 'info');
+  }, [activeChapter, showToast, updateChapterContentById]);
+
+  const canUndo = Boolean(
+    activeChapter &&
+      (collaborationRef.current
+        ? collaborationRef.current.canUndo()
+        : (localHistoryRef.current[activeChapter.id]?.undo.length || 0) > 0)
+  );
+  const canRedo = Boolean(
+    activeChapter &&
+      (collaborationRef.current
+        ? collaborationRef.current.canRedo()
+        : (localHistoryRef.current[activeChapter.id]?.redo.length || 0) > 0)
+  );
+  void historyTick;
+
+  const handleJumpToKnot = useCallback(
+    (chapterId: string, knotName: string, lineIdx: number) => {
+      setActiveChapterId(chapterId);
+      setHighlightedLineIdx(lineIdx);
+      window.setTimeout(() => {
+        setHighlightedLineIdx((curr) => (curr === lineIdx ? null : curr));
+      }, 2800);
+      showToast(`Jumped to "${knotName.replace(/_/g, ' ')}"`, 'info');
+    },
+    [showToast]
+  );
+
+  // Keyboard shortcuts: Alt+Tab/Enter Fullscreen, Ctrl+S Save, Ctrl+K Command Palette, Ctrl+F Find, Ctrl+Z/Shift+Z Undo/Redo, ? Shortcuts
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        target?.tagName === 'INPUT' ||
+        target?.tagName === 'TEXTAREA' ||
+        target?.isContentEditable;
+
       if (e.altKey && (e.key === 'Tab' || e.key === 'Enter')) {
         e.preventDefault();
         toggleFullscreen();
+        return;
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
         if (activeStoryRef.current) {
           handleSaveAndSync('edited');
         }
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandPaletteOpen((prev) => !prev);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+        if (activeStoryRef.current) {
+          e.preventDefault();
+          setFindOpen(true);
+        }
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        if (!commandPaletteOpen && !settingsOpen && !historyOpen && !flowchartOpen && !playtestOpen) {
+          e.preventDefault();
+          if (e.shiftKey) {
+            handleRedo();
+          } else {
+            handleUndo();
+          }
+        }
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        if (!commandPaletteOpen && !settingsOpen && !historyOpen && !flowchartOpen && !playtestOpen) {
+          e.preventDefault();
+          handleRedo();
+        }
+        return;
+      }
+      if (e.key === '?' && !isTyping && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        setShortcutsOpen((prev) => !prev);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -928,49 +1106,78 @@ Continue your story...
       className={`h-screen w-screen flex overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)] transition-colors duration-200 ${isFullscreen ? 'fixed inset-0 z-40' : ''
         }`}
     >
-      {/* Left Chrome / Opera Style Story Tab Bar (Hidden in Zen Fullscreen) */}
+      {/* Left Chrome / Opera Style Story Tab Bar (Hidden in Zen Fullscreen, Drawer on Mobile) */}
       {!isFullscreen && (
-        <ChromeTabSidebar
-          stories={stories}
-          openTabIds={openTabIds}
-          activeStoryId={activeStory?.id || null}
-          collapsed={sidebarCollapsed}
-          onToggleCollapse={() => setSidebarCollapsed(!sidebarCollapsed)}
-          onSelectTab={handleSelectTab}
-          onCloseTab={handleCloseTab}
-          onCreateStory={handleCreateStory}
-          onDeleteStory={handleDeleteStory}
-          onUpdateStoryMetaAndColor={handleUpdateStoryMetaAndColor}
-          searchQuery={searchQuery}
-          onSearchChange={setSearchQuery}
-          user={user}
-        onSignOut={async () => {
-            await signOutCurrentUser();
-            localStorage.removeItem('garlea_discord_profile_v1');
-            setUser(null);
-          }}
-        />
+        <>
+          {mobileSidebarOpen && (
+            <div
+              className="fixed inset-0 z-30 bg-black/40 backdrop-blur-xs md:hidden animate-fade-in"
+              onClick={() => setMobileSidebarOpen(false)}
+            />
+          )}
+          <div
+            className={`${
+              mobileSidebarOpen
+                ? 'fixed inset-y-0 left-0 z-40 flex animate-slide-in-left md:static'
+                : 'hidden md:flex'
+            } h-full flex-shrink-0`}
+          >
+            <ChromeTabSidebar
+              stories={stories}
+              openTabIds={openTabIds}
+              activeStoryId={activeStory?.id || null}
+              collapsed={sidebarCollapsed}
+              onToggleCollapse={() => setSidebarCollapsed(!sidebarCollapsed)}
+              onSelectTab={(id) => {
+                handleSelectTab(id);
+                setMobileSidebarOpen(false);
+              }}
+              onCloseTab={handleCloseTab}
+              onCreateStory={handleCreateStory}
+              onDeleteStory={handleDeleteStory}
+              onUpdateStoryMetaAndColor={handleUpdateStoryMetaAndColor}
+              searchQuery={searchQuery}
+              onSearchChange={setSearchQuery}
+              user={user}
+              onSignOut={async () => {
+                await signOutCurrentUser();
+                localStorage.removeItem('garlea_discord_profile_v1');
+                setUser(null);
+              }}
+            />
+          </div>
+        </>
       )}
 
       {/* Right Main Workspace */}
       <div className="flex-1 flex flex-col h-full overflow-hidden">
         {/* Unified Single-Row Top Navbar: Server Pill (Display Only) | Preview v | Raw Ink/Sheet View ... History | Theme Picker | Settings | Fullscreen | Save | Publish */}
-        <header className="h-14 px-5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between flex-shrink-0 z-20 transition-colors duration-200">
-          {/* Left: Server Pill (Display Only) | Divider | Preview Dropdown | Raw Ink/Sheet View Toggle */}
-          <div className="flex items-center gap-3">
+        <header className="h-12 px-3 sm:px-4 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 garlea-glass flex items-center justify-between gap-2 flex-shrink-0 z-20 transition-colors duration-200">
+          {/* Left: Mobile Menu | Server Pill | Divider | Preview Dropdown | Raw Ink/Sheet View */}
+          <div className="flex items-center gap-2 min-w-0 flex-shrink-0">
+            {!isFullscreen && (
+              <button
+                type="button"
+                onClick={() => setMobileSidebarOpen(true)}
+                className="p-2 rounded-xl md:hidden hover:bg-black/5 dark:hover:bg-white/10 text-[var(--text-secondary)] transition-colors"
+                aria-label="Open Stories Sidebar"
+              >
+                <Menu className="w-4 h-4" />
+              </button>
+            )}
             {/* Active Discord Server Pill (Display Only - Non-interactive) */}
             <div
-              className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-[#5865F2]/10 dark:bg-[#5865F2]/20 border border-[#5865F2]/25 text-[#5865F2] dark:text-[#7983f5] text-xs font-semibold select-none"
-              title="Discord Server Workspace"
+              className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#5865F2]/10 dark:bg-[#5865F2]/20 border border-[#5865F2]/25 text-[#5865F2] dark:text-[#7983f5] text-xs font-semibold select-none whitespace-nowrap"
+              title={activeDiscordServer || 'Discord Server Workspace'}
             >
               <DiscordLogo className="w-3.5 h-3.5 flex-shrink-0" />
-              <span className="truncate max-w-[180px]">
+              <span className="truncate max-w-[110px] xl:max-w-[160px]">
                 {activeDiscordServer || 'Discord Server'}
               </span>
             </div>
 
             {/* Subtle Vertical Divider */}
-            <div className="h-5 w-px bg-gray-200 dark:bg-gray-700" />
+            <div className="hidden sm:block h-5 w-px bg-gray-200 dark:bg-gray-700" />
 
             {/* Preview Dropdown (Play Story + Flowchart Export) */}
             <div ref={previewDropdownRef} className="relative">
@@ -999,6 +1206,21 @@ Continue your story...
                       <div className="text-[10px] font-normal text-[#5f6368] dark:text-[#9aa0a6]">Kindle-style reader</div>
                     </div>
                   </button>
+                  <button
+                    onClick={() => {
+                      setSplitPlaytestOpen((prev) => !prev);
+                      setCharactersOpen(false);
+                      setSuggestionsOpen(false);
+                      setPreviewDropdownOpen(false);
+                    }}
+                    className="w-full text-left px-4 py-2 text-xs font-semibold hover:bg-black/5 dark:hover:bg-white/10 flex items-center gap-2.5 transition-colors"
+                  >
+                    <Play className="w-3.5 h-3.5 text-sky-500" />
+                    <div>
+                      <div>{splitPlaytestOpen ? 'Close Split Playtest' : 'Live Split Playtest'}</div>
+                      <div className="text-[10px] font-normal text-[#5f6368] dark:text-[#9aa0a6]">Side-by-side live preview</div>
+                    </div>
+                  </button>
                   <div className="mx-3 my-1 h-px bg-gray-200/80 dark:border-gray-700/80" />
                   <button
                     onClick={() => {
@@ -1013,6 +1235,19 @@ Continue your story...
                       <div className="text-[10px] font-normal text-[#5f6368] dark:text-[#9aa0a6]">Excalidraw-style graph</div>
                     </div>
                   </button>
+                  <button
+                    onClick={() => {
+                      setExportStudioOpen(true);
+                      setPreviewDropdownOpen(false);
+                    }}
+                    className="w-full text-left px-4 py-2 text-xs font-semibold hover:bg-black/5 dark:hover:bg-white/10 flex items-center gap-2.5 transition-colors"
+                  >
+                    <Share2 className="w-3.5 h-3.5 text-amber-500" />
+                    <div>
+                      <div>Export Studio</div>
+                      <div className="text-[10px] font-normal text-[#5f6368] dark:text-[#9aa0a6]">.html / .md / .ink</div>
+                    </div>
+                  </button>
                 </div>
               )}
             </div>
@@ -1020,7 +1255,7 @@ Continue your story...
             {/* Toggle View: Sheet vs Raw Ink */}
             <button
               onClick={() => setViewMode(viewMode === 'sheet' ? 'raw' : 'sheet')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold transition-colors border ${viewMode === 'raw'
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold transition-colors border whitespace-nowrap flex-shrink-0 ${viewMode === 'raw'
                 ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-400'
                 : 'bg-black/[0.03] dark:bg-white/[0.05] border-transparent hover:bg-black/[0.06] text-[#5f6368] dark:text-[#9aa0a6]'
                 }`}
@@ -1028,20 +1263,20 @@ Continue your story...
             >
               {viewMode === 'raw' ? (
                 <>
-                  <Eye className="w-3.5 h-3.5" />
+                  <Eye className="w-3.5 h-3.5 flex-shrink-0" />
                   <span>Sheet View</span>
                 </>
               ) : (
                 <>
-                  <Edit2 className="w-3.5 h-3.5" />
+                  <Edit2 className="w-3.5 h-3.5 flex-shrink-0" />
                   <span>Raw Ink</span>
                 </>
               )}
             </button>
           </div>
 
-          {/* Right: History | Theme Toggle | Fullscreen Toggle | Publish Button */}
-          <div className="flex items-center gap-2">
+          {/* Right: Collaborators | History | Theme | Search | Sprint | Settings | Fullscreen | Save | Publish */}
+          <div className="flex items-center gap-1.5 flex-shrink-0">
             {activeStory && collaborators.filter((person) => person.uid !== user?.uid).length > 0 && (
               <div className="flex items-center" title="Collaborators currently in this story">
                 {collaborators
@@ -1068,32 +1303,44 @@ Continue your story...
               </div>
             )}
 
-            {/* 7-Day Version History */}
-            <button
-              onClick={handleOpenHistory}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-gray-200 dark:border-gray-700 hover:border-violet-400 text-xs font-semibold transition-colors"
-              title="7-Day Version History & Rollback"
-            >
-              <History className="w-3.5 h-3.5 text-violet-500" />
-              <span className="hidden sm:inline">History</span>
-            </button>
-
-            {/* Theme Picker Popover */}
-            <div ref={themeDropdownRef} className="relative">
+            {/* Unified Compact Utility Toolbar Pill */}
+            <div className="flex items-center gap-0.5 px-1.5 py-1 rounded-full bg-black/[0.03] dark:bg-white/[0.04] border border-[var(--border-subtle)]">
+              {/* Command Palette (Ctrl+K) */}
               <button
                 type="button"
-                onClick={() => setThemeDropdownOpen(!themeDropdownOpen)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border border-[var(--border-subtle)] hover:border-amber-400 text-xs font-semibold transition-colors"
-                title={`Theme: ${activeTheme.name}`}
+                onClick={() => setCommandPaletteOpen(true)}
+                className="p-1.5 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-[var(--text-secondary)] transition-colors"
+                title="Command Palette (Ctrl+K)"
+                aria-label="Open Command Palette"
               >
-                <Palette className="w-3.5 h-3.5 text-amber-500" />
-                <span
-                  className="w-2.5 h-2.5 rounded-full border border-black/15 dark:border-white/20"
-                  style={{ backgroundColor: activeTheme.swatches.surface }}
-                />
-                <span className="hidden lg:inline max-w-[100px] truncate">{activeTheme.name}</span>
-                <ChevronDown className="w-3 h-3 opacity-60" />
+                <Search className="w-3.5 h-3.5 text-amber-500" />
               </button>
+
+              {/* 7-Day Version History */}
+              <button
+                onClick={handleOpenHistory}
+                className="p-1.5 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-[var(--text-secondary)] transition-colors"
+                title="7-Day Version History & Rollback"
+                aria-label="Version History"
+              >
+                <History className="w-3.5 h-3.5 text-violet-500" />
+              </button>
+
+              {/* Compact Theme Picker Swatch */}
+              <div ref={themeDropdownRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => setThemeDropdownOpen(!themeDropdownOpen)}
+                  className="inline-flex items-center gap-1 px-1.5 py-1 rounded-full hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
+                  title={`Theme: ${activeTheme.name}`}
+                  aria-label={`Theme: ${activeTheme.name}`}
+                >
+                  <Palette className="w-3.5 h-3.5 text-amber-500" />
+                  <span
+                    className="w-2.5 h-2.5 rounded-full border border-black/15 dark:border-white/20"
+                    style={{ backgroundColor: activeTheme.swatches.surface }}
+                  />
+                </button>
 
               {themeDropdownOpen && (
                 <div className="absolute right-0 top-full mt-1.5 w-64 p-2 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-keep-hover z-50 animate-scale-in">
@@ -1148,48 +1395,85 @@ Continue your story...
               )}
             </div>
 
+            {/* Ambient Soundscape & Writing Sprint Timer */}
+            {activeStory && (
+              <AmbientSprintWidget
+                currentWordCount={activeStory.chapters.reduce(
+                  (acc, ch) => acc + ch.content.trim().split(/\s+/).filter(Boolean).length,
+                  0
+                )}
+                onSprintComplete={() =>
+                  showToast('Writing sprint complete! Great session.', 'success')
+                }
+              />
+            )}
+
             {/* Studio Settings */}
             <button
               type="button"
               onClick={() => setSettingsOpen(true)}
-              className="p-2 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-[var(--text-secondary)] transition-colors"
+              className="p-1.5 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-[var(--text-secondary)] transition-colors"
               title="Studio Settings (Themes, Fonts, Integrations)"
+              aria-label="Studio Settings"
             >
-              <Sliders className="w-4 h-4" />
+              <Sliders className="w-3.5 h-3.5" />
             </button>
 
             {/* Fullscreen Toggle */}
             <button
               onClick={toggleFullscreen}
-              className="p-2 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-[#5f6368] dark:text-[#9aa0a6] transition-colors"
+              className="p-1.5 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-[#5f6368] dark:text-[#9aa0a6] transition-colors"
               title={isFullscreen ? 'Exit Fullscreen' : 'Zen Fullscreen'}
+              aria-label="Toggle Fullscreen"
             >
               {isFullscreen ? (
-                <Minimize2 className="w-4 h-4" />
+                <Minimize2 className="w-3.5 h-3.5" />
               ) : (
-                <Maximize2 className="w-4 h-4" />
+                <Maximize2 className="w-3.5 h-3.5" />
               )}
             </button>
+            </div>
 
-            {/* Publish Button with paper airplane icon */}
+            {/* Primary Save & Publish Actions */}
             {activeStory && (
-              <div className="flex items-center gap-2">
-                <span className={`hidden md:inline text-[11px] ${activeSaveFailed ? 'text-rose-500' : 'text-[#5f6368] dark:text-[#9aa0a6]'}`}>
-                  {activeIsSaving ? 'Saving…' : activeSaveFailed ? 'Cloud save failed' : activeDraftDirty ? 'Draft on this device' : <><Check className="inline w-3 h-3 text-emerald-500" /> Saved</>}
-                </span>
-                <button type="button" onClick={handleSaveDraft} disabled={activeIsSaving} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-gray-200 dark:border-gray-700 hover:border-violet-400 text-xs font-semibold disabled:opacity-50" title={`Save “${activeStory.title}” draft to Firebase without publishing`}>
-                  <Save className="w-3.5 h-3.5" /><span>Save</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={handleSaveDraft}
+                disabled={activeIsSaving}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-[var(--border-subtle)] hover:border-violet-400 text-xs font-semibold disabled:opacity-50 whitespace-nowrap transition-colors"
+                title={
+                  activeIsSaving
+                    ? 'Saving...'
+                    : activeSaveFailed
+                    ? 'Cloud save failed — click to retry'
+                    : activeDraftDirty
+                    ? 'Draft on this device — click to save to cloud'
+                    : `Saved "${activeStory.title}"`
+                }
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    activeIsSaving
+                      ? 'bg-amber-400 animate-pulse'
+                      : activeSaveFailed
+                      ? 'bg-rose-500'
+                      : activeDraftDirty
+                      ? 'bg-amber-500'
+                      : 'bg-emerald-500'
+                  }`}
+                />
+                <Save className="w-3 h-3" />
+                <span>Save</span>
+              </button>
             )}
             {activeStory && (
               <button
                 onClick={() => setPublishModalOpen(true)}
                 disabled={isSaving}
-                className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-amber-500 hover:bg-amber-600 text-white text-xs font-semibold shadow-sm transition-all duration-150 hover:-translate-y-0.5 active:translate-y-0 disabled:opacity-60"
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500 hover:bg-amber-600 text-white text-xs font-semibold shadow-sm transition-all duration-150 disabled:opacity-60 whitespace-nowrap"
                 title="Publish story revisions to cloud & Discord"
               >
-                <Send className="w-3.5 h-3.5" />
+                <Send className="w-3 h-3" />
                 <span>{isSaving ? 'Publishing...' : 'Publish'}</span>
               </button>
             )}
@@ -1216,24 +1500,21 @@ Continue your story...
                     updateStoryInState((s) => ({ ...s, title, synopsis }))
                   }
                   onUpdateChapterContent={(content) => {
-                    if (collaborationRef.current) {
-                      collaborationRef.current.setText(content);
-                    } else {
-                      updateStoryInState((s) => ({
-                        ...s,
-                        chapters: s.chapters.map((c) =>
-                          c.id === activeChapter.id
-                            ? {
-                              ...c,
-                              content,
-                              updatedAt: Date.now(),
-                              updatedBy: user.displayName || 'Writer',
-                            }
-                            : c
-                        ),
-                      }));
-                    }
+                    updateChapterContentById(activeChapter.id, content);
                   }}
+                  onUndo={handleUndo}
+                  onRedo={handleRedo}
+                  canUndo={canUndo}
+                  canRedo={canRedo}
+                  chapters={activeStory.chapters}
+                  onSelectChapter={(chapterId) => setActiveChapterId(chapterId)}
+                  onUpdateChapterById={(chapterId, content) =>
+                    updateChapterContentById(chapterId, content)
+                  }
+                  findOpen={findOpen}
+                  onOpenFind={() => setFindOpen(true)}
+                  onCloseFind={() => setFindOpen(false)}
+                  highlightedLineIdx={highlightedLineIdx}
                   onCursorChange={(offset, lineIdx) => {
                     presenceCursorRef.current = offset;
                     if (typeof lineIdx === 'number') {
@@ -1285,7 +1566,13 @@ Continue your story...
               />
             </div>
 
-            {/* Right Side Slide-Over Drawers (Full Height Beside Editor & Chapters Dock - Never Overlaps!) */}
+            {/* Right Side Split Playtest & Slide-Over Drawers */}
+            <SplitPlaytestPane
+              isOpen={splitPlaytestOpen}
+              onClose={() => setSplitPlaytestOpen(false)}
+              chapter={activeChapter}
+            />
+
             <CharactersDrawer
               isOpen={charactersOpen}
               isAnyDrawerOpen={charactersOpen || suggestionsOpen}
@@ -1340,6 +1627,7 @@ Continue your story...
         isOpen={historyOpen}
         onClose={() => setHistoryOpen(false)}
         versions={versions}
+        currentChapters={activeStory?.chapters || []}
         onRollback={handleRollbackVersion}
       />
 
@@ -1355,6 +1643,16 @@ Continue your story...
           onClose={() => setFlowchartOpen(false)}
           storyTitle={activeStory.title}
           chapters={activeStory.chapters}
+          onJumpToKnot={handleJumpToKnot}
+        />
+      )}
+
+      {activeStory && (
+        <ExportStudioModal
+          isOpen={exportStudioOpen}
+          onClose={() => setExportStudioOpen(false)}
+          story={activeStory}
+          onToast={showToast}
         />
       )}
 
@@ -1375,6 +1673,52 @@ Continue your story...
         storyAccent={activeStory?.accentColor || 'default'}
         onChangeStoryAccent={handleChangeStoryAccent}
         userName={user.displayName}
+      />
+
+      <CommandPaletteModal
+        isOpen={commandPaletteOpen}
+        onClose={() => setCommandPaletteOpen(false)}
+        stories={stories}
+        activeStory={activeStory}
+        activeChapterId={activeChapter?.id || ''}
+        currentTheme={settings.theme}
+        onSelectStory={(storyId) => handleSelectTab(storyId)}
+        onSelectChapter={(chapterId) => setActiveChapterId(chapterId)}
+        onJumpToKnot={handleJumpToKnot}
+        onNewStory={() => handleCreateStory()}
+        onNewChapter={() => {
+          if (!activeStory) return;
+          const now = Date.now();
+          const newChap: Chapter = {
+            id: `chap_${now}`,
+            title: `Chapter ${activeStory.chapters.length + 1}`,
+            order: activeStory.chapters.length,
+            updatedAt: now,
+            updatedBy: user.displayName || 'Writer',
+            content: '=== new_scene ===\nWrite your new chapter here...\n-> END',
+          };
+          updateStoryInState((s) => ({
+            ...s,
+            chapters: [...s.chapters, newChap],
+          }));
+          setActiveChapterId(newChap.id);
+        }}
+        onSaveAndSync={() => handleSaveAndSync('edited')}
+        onOpenFindReplace={() => setFindOpen(true)}
+        onOpenPlaytest={() => setPlaytestOpen(true)}
+        onOpenFlowchart={() => setFlowchartOpen(true)}
+        onOpenHistory={() => setHistoryOpen(true)}
+        onOpenCharacters={() => setCharactersOpen(true)}
+        onOpenSuggestions={() => setSuggestionsOpen(true)}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
+        onToggleFullscreen={toggleFullscreen}
+        onSelectTheme={(theme) => setSettings({ ...settings, theme })}
+      />
+
+      <ShortcutsModal
+        isOpen={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
       />
 
       {/* Confirmation Modal: Publish Story */}
@@ -1500,44 +1844,52 @@ Continue your story...
         }
       />
 
-      {/* React Toast Notification Container */}
-      {toast && (
+      {/* React Stacked Toast Notification Container */}
+      {toasts.length > 0 && (
         <div
-          role="status"
           aria-live="polite"
-          className="fixed bottom-5 right-5 z-50 px-4 py-3 rounded-2xl bg-white dark:bg-[#202124] border border-gray-200/90 dark:border-gray-700/80 shadow-2xl flex items-center gap-3 animate-slide-in-up select-none max-w-sm"
+          className="fixed bottom-5 right-5 z-50 flex flex-col gap-2 max-w-sm pointer-events-none"
         >
-          {toast.type === 'success' && (
-            <div className="p-1.5 rounded-xl bg-emerald-500/15 text-emerald-500 flex-shrink-0">
-              <CheckCircle2 className="w-4 h-4" />
+          {toasts.map((toastItem) => (
+            <div
+              key={toastItem.id}
+              role="status"
+              className="pointer-events-auto px-4 py-3 rounded-2xl bg-white/95 dark:bg-[#202124]/95 garlea-glass border border-gray-200/90 dark:border-gray-700/80 shadow-2xl flex items-center gap-3 animate-slide-in-up select-none"
+            >
+              {toastItem.type === 'success' && (
+                <div className="p-1.5 rounded-xl bg-emerald-500/15 text-emerald-500 flex-shrink-0">
+                  <CheckCircle2 className="w-4 h-4" />
+                </div>
+              )}
+              {toastItem.type === 'error' && (
+                <div className="p-1.5 rounded-xl bg-rose-500/15 text-rose-500 flex-shrink-0">
+                  <AlertCircle className="w-4 h-4" />
+                </div>
+              )}
+              {toastItem.type === 'warning' && (
+                <div className="p-1.5 rounded-xl bg-amber-500/15 text-amber-500 flex-shrink-0">
+                  <AlertTriangle className="w-4 h-4" />
+                </div>
+              )}
+              {toastItem.type === 'info' && (
+                <div className="p-1.5 rounded-xl bg-sky-500/15 text-sky-500 flex-shrink-0">
+                  <Sparkles className="w-4 h-4" />
+                </div>
+              )}
+              <span className="text-xs font-semibold text-[#202124] dark:text-[#e8eaed] leading-snug">
+                {toastItem.message}
+              </span>
+              <button
+                type="button"
+                onClick={() => setToasts((prev) => prev.filter((t) => t.id !== toastItem.id))}
+                className="p-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition-colors ml-auto flex-shrink-0"
+                title="Dismiss"
+                aria-label="Dismiss notification"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
             </div>
-          )}
-          {toast.type === 'error' && (
-            <div className="p-1.5 rounded-xl bg-rose-500/15 text-rose-500 flex-shrink-0">
-              <AlertCircle className="w-4 h-4" />
-            </div>
-          )}
-          {toast.type === 'warning' && (
-            <div className="p-1.5 rounded-xl bg-amber-500/15 text-amber-500 flex-shrink-0">
-              <AlertTriangle className="w-4 h-4" />
-            </div>
-          )}
-          {toast.type === 'info' && (
-            <div className="p-1.5 rounded-xl bg-sky-500/15 text-sky-500 flex-shrink-0">
-              <Sparkles className="w-4 h-4" />
-            </div>
-          )}
-          <span className="text-xs font-semibold text-[#202124] dark:text-[#e8eaed] leading-snug">
-            {toast.message}
-          </span>
-          <button
-            type="button"
-            onClick={() => setToast(null)}
-            className="p-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition-colors ml-auto flex-shrink-0"
-            title="Dismiss"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
+          ))}
         </div>
       )}
     </div>

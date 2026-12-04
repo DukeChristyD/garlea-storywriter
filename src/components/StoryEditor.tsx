@@ -15,7 +15,29 @@ import {
   SlidersHorizontal,
   ChevronLeft,
   ChevronRight,
+  Undo2,
+  Redo2,
+  Search,
+  Focus,
+  Columns,
+  ChevronDown,
+  ChevronUp,
+  AlertTriangle,
+  Scissors,
+  ArrowLeft,
+  ArrowRight,
+  GripVertical,
+  Columns2,
 } from 'lucide-react';
+import { FindReplaceBar } from './FindReplaceBar';
+import { SceneOutlineRail } from './SceneOutlineRail';
+import { parseInkChapter } from '../services/inkEngine';
+import {
+  toggleInlineFormat,
+  parseChapterScenes,
+  reorderScenesInText,
+  splitSceneAtLine,
+} from '../utils/formattingAndScenes';
 import {
   AppSettings,
   Chapter,
@@ -59,6 +81,17 @@ interface StoryEditorProps {
   onOpenSuggestions: (quote?: string, lineIdx?: number, startIndex?: number, endIndex?: number) => void;
   onFocusSuggestion?: (id: string) => void;
   onToast?: (msg: string, type?: 'success' | 'info' | 'error' | 'warning') => void;
+  onUndo?: () => void;
+  onRedo?: () => void;
+  canUndo?: boolean;
+  canRedo?: boolean;
+  chapters?: Chapter[];
+  onSelectChapter?: (chapterId: string) => void;
+  onUpdateChapterById?: (chapterId: string, content: string) => void;
+  findOpen?: boolean;
+  onOpenFind?: () => void;
+  onCloseFind?: () => void;
+  highlightedLineIdx?: number | null;
 }
 
 function visibleOffsetToSourceOffset(source: string, targetOffset: number): number {
@@ -99,6 +132,17 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
   onOpenSuggestions,
   onFocusSuggestion,
   onToast,
+  onUndo,
+  onRedo,
+  canUndo = false,
+  canRedo = false,
+  chapters = [],
+  onSelectChapter,
+  onUpdateChapterById,
+  findOpen = false,
+  onOpenFind,
+  onCloseFind,
+  highlightedLineIdx = null,
 }) => {
   const [aiLoading, setAiLoading] = useState(false);
   const [textAlign, setTextAlign] = useState<'left' | 'center' | 'right'>('left');
@@ -141,11 +185,161 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
   const [atMentionCursorPos, setAtMentionCursorPos] = useState(0);
   const [remoteRawCaretPositions, setRemoteRawCaretPositions] = useState<Record<string, { left: number; top: number }>>({});
 
+  // Zen Margins, Focus Spotlight, Breadcrumb Knot Picker, & Slash Menu
+  const [zenWidth, setZenWidth] = useState<'58ch' | '68ch' | '85ch' | 'full'>(() => {
+    try {
+      const saved = localStorage.getItem('garlea_zen_width_v1');
+      if (saved === '58ch' || saved === '68ch' || saved === '85ch' || saved === 'full') return saved;
+    } catch {
+      // Ignore storage errors
+    }
+    return 'full';
+  });
+  const [focusSpotlight, setFocusSpotlight] = useState(false);
+  const [typewriterMode, setTypewriterMode] = useState(false);
+  const [knotDropdownOpen, setKnotDropdownOpen] = useState(false);
+  const [localJumpLineIdx, setLocalJumpLineIdx] = useState<number | null>(null);
+  const [slashMenuOpen, setSlashMenuOpen] = useState(false);
+  const [slashFilter, setSlashFilter] = useState('');
+  const [slashSelectedIdx, setSlashSelectedIdx] = useState(0);
+  const [collapsedSceneNames, setCollapsedSceneNames] = useState<string[]>([]);
+  const [isolatedSceneId, setIsolatedSceneId] = useState<string | null>(null);
+  const [healthOpen, setHealthOpen] = useState(false);
+  const [dragSceneIdx, setDragSceneIdx] = useState<number | null>(null);
+  const [dropSceneIdx, setDropSceneIdx] = useState<number | null>(null);
+  const [splitSceneView, setSplitSceneView] = useState(false);
+  const [splitLeftSceneIdx, setSplitLeftSceneIdx] = useState(0);
+  const [splitRightSceneIdx, setSplitRightSceneIdx] = useState(1);
+
+  const chapterScenes = useMemo(
+    () => parseChapterScenes(activeChapter.content),
+    [activeChapter.content]
+  );
+
+  const toggleSceneCollapsed = (sceneName: string) => {
+    setCollapsedSceneNames((prev) =>
+      prev.includes(sceneName) ? prev.filter((n) => n !== sceneName) : [...prev, sceneName]
+    );
+  };
+
+  const cycleZenWidth = () => {
+    const order: Array<'full' | '85ch' | '68ch' | '58ch'> = ['full', '85ch', '68ch', '58ch'];
+    const next = order[(order.indexOf(zenWidth) + 1) % order.length];
+    setZenWidth(next);
+    try {
+      localStorage.setItem('garlea_zen_width_v1', next);
+    } catch {
+      // Ignore
+    }
+  };
+
+  const SLASH_COMMANDS = useMemo(
+    () => [
+      { id: 'knot', label: 'New Ink Knot / Scene', hint: '=== new_knot ===', snippet: '=== new_knot ===\n' },
+      { id: 'choice', label: 'Branching Choice', hint: '* [Choice] -> target', snippet: '* [Choice option] -> target_knot' },
+      { id: 'divert', label: 'Divert to Knot', hint: '-> target_knot', snippet: '-> target_knot' },
+      { id: 'end', label: 'End Branch', hint: '-> END', snippet: '-> END' },
+      { id: 'thought', label: 'Internal Monologue', hint: '*thought*', snippet: '*Internal thought...*' },
+      { id: 'break', label: 'Scene Break', hint: '* * *', snippet: '* * *' },
+      { id: 'split', label: 'Split Scene Here', hint: '=== scene ===', snippet: '__SPLIT_SCENE__' },
+      { id: 'note', label: 'Writer Comment', hint: '// TODO:', snippet: '// TODO: ' },
+    ],
+    []
+  );
+
+  const filteredSlashCommands = useMemo(() => {
+    const q = slashFilter.trim().toLowerCase();
+    if (!q) return SLASH_COMMANDS;
+    return SLASH_COMMANDS.filter(
+      (cmd) => cmd.label.toLowerCase().includes(q) || cmd.id.toLowerCase().includes(q)
+    );
+  }, [SLASH_COMMANDS, slashFilter]);
+
+  const inkAnalysis = useMemo(() => {
+    const parsed = parseInkChapter(activeChapter.content);
+    const knotLineMap: Record<string, number> = {};
+    const incomingCountMap: Record<string, number> = {};
+    const knotWordCountMap: Record<string, number> = {};
+    const rawLines = activeChapter.content.split('\n');
+
+    rawLines.forEach((raw, idx) => {
+      const m = raw.trim().match(/^={2,}\s*(.+?)\s*=*$/);
+      if (m && m[1].trim().length > 0 && !/^=+$/.test(m[1].trim()) && knotLineMap[m[1].trim()] === undefined) {
+        knotLineMap[m[1].trim()] = idx;
+      }
+    });
+
+    Object.entries(parsed.nodes).forEach(([name, node]) => {
+      knotWordCountMap[name] = node.paragraphs
+        .join(' ')
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean).length;
+      node.choices.forEach((choice) => {
+        incomingCountMap[choice.target] = (incomingCountMap[choice.target] || 0) + 1;
+      });
+    });
+
+    const knotList = Object.entries(knotLineMap)
+      .sort((a, b) => a[1] - b[1])
+      .map(([name, lineIdx]) => ({
+        name,
+        lineIdx,
+        wordCount: knotWordCountMap[name] || 0,
+        incoming: incomingCountMap[name] || 0,
+      }));
+
+    const brokenLinks: Array<{ fromKnot: string; target: string; lineIdx: number }> = [];
+    rawLines.forEach((raw, idx) => {
+      const m = raw.trim().match(/->\s*([a-zA-Z0-9_-]+)$/);
+      if (m) {
+        const target = m[1];
+        if (target.toUpperCase() !== 'END' && knotLineMap[target] === undefined) {
+          brokenLinks.push({ fromKnot: `Line ${idx + 1}`, target, lineIdx: idx });
+        }
+      }
+    });
+
+    const orphanKnots = knotList.filter(
+      (k) => k.name !== parsed.startNode && k.incoming === 0
+    );
+
+    return { parsed, knotLineMap, incomingCountMap, knotWordCountMap, knotList, brokenLinks, orphanKnots };
+  }, [activeChapter.content]);
+
+  const jumpToLocalLine = (lineIdx: number) => {
+    setLocalJumpLineIdx(lineIdx);
+    const el = cardRef.current?.querySelector(`[data-line-idx="${lineIdx}"]`);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+    window.setTimeout(() => {
+      setLocalJumpLineIdx((curr) => (curr === lineIdx ? null : curr));
+    }, 2200);
+  };
+
   useEffect(() => {
     if (settings.fontSize) {
       setFontSize(settings.fontSize);
     }
   }, [settings.fontSize]);
+
+  useEffect(() => {
+    if (highlightedLineIdx === null || highlightedLineIdx === undefined) return;
+    const el = cardRef.current?.querySelector(`[data-line-idx="${highlightedLineIdx}"]`);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [highlightedLineIdx]);
+
+  // Keep active Sheet View line input in sync when Ctrl+Z / Ctrl+Shift+Z or remote Yjs updates change activeChapter.content
+  useEffect(() => {
+    if (editingLineIdx === null) return;
+    const latestLine = activeChapter.content.split('\n')[editingLineIdx];
+    if (latestLine !== undefined && latestLine !== editingLineContent) {
+      setEditingLineContent(latestLine);
+    }
+  }, [activeChapter.content]);
 
   const computedFont = useMemo(() => {
     const family =
@@ -280,39 +474,60 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
   const applyFormatting = (prefix: string, suffix: string = prefix) => {
     if (viewMode === 'raw' && textareaRef.current) {
       const textarea = textareaRef.current;
-      const { nextText, selStart, selEnd } = wrapSelection(
+      const result = toggleInlineFormat(
         activeChapter.content,
         textarea.selectionStart,
         textarea.selectionEnd,
         prefix,
         suffix
       );
-      onUpdateChapterContent(nextText);
+      if (result.text !== activeChapter.content) {
+        onUpdateChapterContent(result.text);
+      }
       setTimeout(() => {
         textarea.focus();
-        textarea.setSelectionRange(selStart, selEnd);
+        textarea.setSelectionRange(result.selectionStart, result.selectionEnd);
       }, 10);
       return;
     }
 
     if (editingLineIdx !== null && blockInputRef.current) {
       const input = blockInputRef.current;
-      const { nextText, selStart, selEnd } = wrapSelection(
+      const result = toggleInlineFormat(
         editingLineContent,
         input.selectionStart,
         input.selectionEnd,
         prefix,
         suffix
       );
-      handleEditingLineChange(editingLineIdx, nextText);
+      if (result.text !== editingLineContent) {
+        handleEditingLineChange(editingLineIdx, result.text);
+      }
       setTimeout(() => {
         input.focus();
-        input.setSelectionRange(selStart, selEnd);
+        input.setSelectionRange(result.selectionStart, result.selectionEnd);
       }, 10);
       return;
     }
 
-    onToast?.('Click a line to edit first, then apply formatting.', 'info');
+    if (selectionRange) {
+      const result = toggleInlineFormat(
+        activeChapter.content,
+        selectionRange.start,
+        selectionRange.end,
+        prefix,
+        suffix
+      );
+      if (result.text !== activeChapter.content) {
+        onUpdateChapterContent(result.text);
+      }
+      setSelectedText('');
+      setSelectionRange(null);
+      setCommentPosition(null);
+      return;
+    }
+
+    onToast?.('Select text or click a line to edit first, then apply formatting.', 'info');
   };
 
   // Track selection for Notion-style inline comments
@@ -581,6 +796,16 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
     const updated = [...lines];
     updated[idx] = content;
     onUpdateChapterContent(updated.join('\n'));
+    if (typewriterMode && blockInputRef.current && canvasScrollRef.current) {
+      const container = canvasScrollRef.current;
+      const inputRect = blockInputRef.current.getBoundingClientRect();
+      const containerRect = container.getBoundingClientRect();
+      const targetOffset = containerRect.height * 0.45;
+      const delta = inputRect.top - containerRect.top - targetOffset;
+      if (Math.abs(delta) > 12) {
+        container.scrollBy({ top: delta, behavior: 'smooth' });
+      }
+    }
   };
 
   const handleInsertLineAt = (targetIdx: number) => {
@@ -592,10 +817,91 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
     setAtMentionActive(false);
   };
 
+  const applySlashCommand = (idx: number, snippet: string) => {
+    if (snippet === '__SPLIT_SCENE__') {
+      const updated = splitSceneAtLine(activeChapter.content, idx);
+      onUpdateChapterContent(updated);
+      setEditingLineIdx(null);
+      setSlashMenuOpen(false);
+      setSlashFilter('');
+      onToast?.('Split into a new scene', 'success');
+      return;
+    }
+    handleEditingLineChange(idx, snippet);
+    setSlashMenuOpen(false);
+    setSlashFilter('');
+  };
+
   const handleBlockKeyDown = (
     e: React.KeyboardEvent<HTMLTextAreaElement>,
     idx: number
   ) => {
+    // Ctrl/Cmd + B / I / U smart formatting toggle
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
+      const key = e.key.toLowerCase();
+      if (key === 'b' || key === 'i' || key === 'u') {
+        e.preventDefault();
+        const textarea = e.currentTarget;
+        const openMarker = key === 'b' ? '**' : key === 'i' ? '*' : '<u>';
+        const closeMarker = key === 'u' ? '</u>' : openMarker;
+        const result = toggleInlineFormat(
+          editingLineContent,
+          textarea.selectionStart,
+          textarea.selectionEnd,
+          openMarker,
+          closeMarker
+        );
+        if (result.text !== editingLineContent) {
+          handleEditingLineChange(idx, result.text);
+          window.requestAnimationFrame(() => {
+            blockInputRef.current?.setSelectionRange(result.selectionStart, result.selectionEnd);
+          });
+        }
+        return;
+      }
+    }
+
+    // Ctrl+Shift+Enter -> New Scene Below
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'Enter') {
+      e.preventDefault();
+      const sceneName = `scene_${Date.now().toString().slice(-4)}`;
+      const updated = [...lines];
+      updated[idx] = editingLineContent;
+      updated.splice(idx + 1, 0, '', `=== ${sceneName} ===`, '');
+      onUpdateChapterContent(updated.join('\n'));
+      setEditingLineIdx(idx + 2);
+      setEditingLineContent('');
+      setSlashMenuOpen(false);
+      onToast?.(`Created === ${sceneName} ===`, 'info');
+      return;
+    }
+
+    if (slashMenuOpen && filteredSlashCommands.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setSlashSelectedIdx((prev) => (prev + 1) % filteredSlashCommands.length);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setSlashSelectedIdx((prev) => (prev - 1 + filteredSlashCommands.length) % filteredSlashCommands.length);
+        return;
+      }
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        const chosen = filteredSlashCommands[slashSelectedIdx] || filteredSlashCommands[0];
+        if (chosen) {
+          applySlashCommand(idx, chosen.snippet);
+        }
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setSlashMenuOpen(false);
+        return;
+      }
+    }
+
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       const updated = [...lines];
@@ -605,6 +911,7 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
       setEditingLineIdx(idx + 1);
       setEditingLineContent('');
       setAtMentionActive(false);
+      setSlashMenuOpen(false);
     } else if (e.key === 'Backspace' && editingLineContent === '' && lines.length > 1) {
       e.preventDefault();
       const updated = [...lines];
@@ -614,6 +921,7 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
       setEditingLineIdx(prevIdx);
       setEditingLineContent(updated[prevIdx] || '');
       setAtMentionActive(false);
+      setSlashMenuOpen(false);
     } else if (e.key === 'Escape') {
       handleCommitLine(idx);
     }
@@ -631,6 +939,16 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
       onCursorChange?.(offset + cursorPos);
     }
     const textBefore = textarea.value.substring(0, cursorPos);
+
+    const slashMatch = textarea.value.match(/^\/([a-zA-Z0-9_-]*)$/);
+    if (slashMatch) {
+      setSlashMenuOpen(true);
+      setSlashFilter(slashMatch[1]);
+      setSlashSelectedIdx(0);
+    } else {
+      setSlashMenuOpen(false);
+      setSlashFilter('');
+    }
 
     const atMatch = textBefore.match(/(^|[\s\n])@([a-zA-Z0-9_ ]*)$/);
     if (atMatch) {
@@ -663,36 +981,64 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
       );
     }
 
-    return (
-      <div className="space-y-0.5">
-        {lines.map((line, idx) => {
-          const trimmed = line.trim();
-          const isKnot = /^={2,}\s*[a-zA-Z0-9_-]+\s*=*$/.test(trimmed);
-          const isChoice = /^[*+]\s/.test(trimmed);
-          const isDivert = /^->\s/.test(trimmed);
-          const isSyntaxLine = isKnot || isChoice || isDivert;
-          const isEditing = editingLineIdx === idx;
-          const lineStart = lines.slice(0, idx).reduce((sum, item) => sum + item.length + 1, 0);
-          const remoteLineCursors = remoteCollaborators
-            .filter((person) => {
-              const offset = person.cursorOffset ?? 0;
-              return (offset >= lineStart && offset <= lineStart + line.length) || person.activeLineIdx === idx;
-            })
-            .map((person, personIndex) => {
-              const offset = person.cursorOffset ?? lineStart;
-              const col = Math.max(0, Math.min(offset - lineStart, line.length));
-              const textBefore = isEditing ? editingLineContent.slice(0, col) : line.slice(0, col);
-              const measuredWidth = measureTextWidth(textBefore, computedFont);
-              return {
-                person,
-                personIndex,
-                column: col,
-                caretLeft: (isEditing ? 12 : 8) + measuredWidth,
-              };
-            });
+    const activeIsolatedScene = isolatedSceneId
+      ? chapterScenes.find((s) => s.id === isolatedSceneId) || null
+      : null;
 
-          return (
-            <React.Fragment key={idx}>
+    const renderLineBlock = (line: string, idx: number, skipSceneFilter = false) => {
+      const owningScene = chapterScenes.find(
+        (s) => idx >= s.startLineIdx && idx <= s.endLineIdx
+      );
+      if (!skipSceneFilter && activeIsolatedScene && owningScene && owningScene.id !== activeIsolatedScene.id) {
+        return null;
+      }
+
+      const trimmed = line.trim();
+      const knotHeaderMatch = trimmed.match(/^={2,}\s*(.+?)\s*=*$/);
+      const isKnot = Boolean(
+        knotHeaderMatch &&
+          knotHeaderMatch[1].trim().length > 0 &&
+          !/^=+$/.test(knotHeaderMatch[1].trim())
+      );
+      const nextTrimmed = (lines[idx + 1] || '').trim();
+      const nextIsKnot = Boolean(
+        nextTrimmed.match(/^={2,}\s*(.+?)\s*=*$/) && !/^=+$/.test(nextTrimmed)
+      );
+      const prevTrimmed = idx > 0 ? (lines[idx - 1] || '').trim() : '';
+      const prevIsKnot = Boolean(
+        prevTrimmed.match(/^={2,}\s*(.+?)\s*=*$/) && !/^=+$/.test(prevTrimmed)
+      );
+      const isInlinePairedKnot = isKnot && (nextIsKnot || prevIsKnot);
+      const isSceneBreak = /^\*\s*\*\s*\*$/.test(trimmed);
+
+      if (!skipSceneFilter && !isKnot && owningScene && collapsedSceneNames.includes(owningScene.name)) {
+        return null;
+      }
+      const isChoice = /^[*+]\s/.test(trimmed);
+      const isDivert = /^->\s/.test(trimmed);
+      const isSyntaxLine = isKnot || isChoice || isDivert;
+      const isEditing = editingLineIdx === idx;
+      const lineStart = lines.slice(0, idx).reduce((sum, item) => sum + item.length + 1, 0);
+      const remoteLineCursors = remoteCollaborators
+        .filter((person) => {
+          const offset = person.cursorOffset ?? 0;
+          return (offset >= lineStart && offset <= lineStart + line.length) || person.activeLineIdx === idx;
+        })
+        .map((person, personIndex) => {
+          const offset = person.cursorOffset ?? lineStart;
+          const col = Math.max(0, Math.min(offset - lineStart, line.length));
+          const textBefore = isEditing ? editingLineContent.slice(0, col) : line.slice(0, col);
+          const measuredWidth = measureTextWidth(textBefore, computedFont);
+          return {
+            person,
+            personIndex,
+            column: col,
+            caretLeft: (isEditing ? 12 : 8) + measuredWidth,
+          };
+        });
+
+      return (
+        <React.Fragment key={idx}>
               {/* Line Block Item */}
               {isEditing ? (
                 <div className="relative px-2 py-0.5 -mx-2">
@@ -734,6 +1080,33 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
                     style={{ minHeight: '1.5em' }}
                   />
 
+                  {/* Slash Command Menu (/) inside Sheet View line */}
+                  {slashMenuOpen && filteredSlashCommands.length > 0 && (
+                    <div className="absolute left-0 top-full mt-1 w-64 py-1.5 rounded-2xl bg-white/95 dark:bg-[#28292d]/95 garlea-glass border border-gray-200 dark:border-gray-700 shadow-keep-hover z-50 animate-scale-in overflow-hidden">
+                      <div className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-[#5f6368] dark:text-[#9aa0a6]">
+                        Insert Ink Block
+                      </div>
+                      {filteredSlashCommands.map((cmd, cIdx) => (
+                        <button
+                          key={cmd.id}
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            applySlashCommand(idx, cmd.snippet);
+                          }}
+                          className={`w-full text-left px-3 py-2 text-xs flex items-center justify-between gap-2 transition-colors ${
+                            cIdx === slashSelectedIdx
+                              ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 font-semibold'
+                              : 'hover:bg-black/5 dark:hover:bg-white/10'
+                          }`}
+                        >
+                          <span>{cmd.label}</span>
+                          <code className="text-[10px] font-mono opacity-60">{cmd.hint}</code>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
                   {/* Character autocomplete inside Sheet View line */}
                   {atMentionActive && filteredCharacters.length > 0 && (
                     <div className="absolute left-0 top-full mt-1 w-56 py-1.5 rounded-xl bg-white dark:bg-[#28292d] border border-gray-200 dark:border-gray-700 shadow-keep-hover z-50 animate-scale-in max-h-48 overflow-y-auto">
@@ -764,8 +1137,21 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
                 </div>
               ) : (
                 <div
-                  className={`relative group/line rounded-lg px-2 -mx-2 hover:bg-black/[0.02] dark:hover:bg-white/[0.02] transition-colors cursor-text ${
-                    isSyntaxLine ? 'py-0 leading-none' : 'py-0.5 min-h-[1.5em]'
+                  data-line-idx={idx}
+                  className={`relative group/line rounded-lg hover:bg-black/[0.02] dark:hover:bg-white/[0.02] transition-all cursor-text ${
+                    isInlinePairedKnot
+                      ? 'inline-block align-middle mr-1.5 px-0.5 py-0.5 leading-none'
+                      : isSyntaxLine
+                      ? 'px-2 -mx-2 py-0.5 leading-none'
+                      : 'px-2 -mx-2 py-0.5 min-h-[1.5em]'
+                  } ${
+                    highlightedLineIdx === idx || localJumpLineIdx === idx
+                      ? 'ring-2 ring-amber-500/60 bg-amber-500/10'
+                      : ''
+                  } ${
+                    focusSpotlight && editingLineIdx !== null && editingLineIdx !== idx
+                      ? 'opacity-35'
+                      : 'opacity-100'
                   }`}
                   onClick={() => {
                     const sel = window.getSelection();
@@ -827,21 +1213,192 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
                   })}
                   {trimmed === '' ? (
                     <div className="min-h-[1.5em] py-0.5" />
-                  ) : isKnot ? (
-                    <div className="inline-flex max-w-full flex-wrap items-center gap-1 px-1.5 py-[1px] rounded bg-amber-500/[0.08] border border-amber-500/15 text-amber-700/75 dark:text-amber-300/70 text-[10px] leading-tight font-medium opacity-80 hover:opacity-100 transition-opacity break-words [overflow-wrap:anywhere]">
-                      <GitBranch className="w-2.5 h-2.5 text-amber-500/75 flex-shrink-0" />
-                      <span className="break-words [overflow-wrap:anywhere]">{trimmed.replace(/^=+\s*/, '').replace(/\s*=+$/, '')}</span>
+                  ) : isSceneBreak ? (
+                    <div className="py-3 flex items-center justify-center gap-3 select-none opacity-60">
+                      <span className="h-px w-10 bg-current opacity-30" />
+                      <span className="text-xs tracking-[0.45em] font-serif">* * *</span>
+                      <span className="h-px w-10 bg-current opacity-30" />
                     </div>
-                  ) : isChoice ? (
-                    <div className="ml-1.5 sm:ml-2 inline-flex max-w-[calc(100%-0.5rem)] flex-wrap items-center gap-1 px-1.5 py-[1px] rounded bg-sky-500/[0.08] border border-sky-500/15 text-sky-700/80 dark:text-sky-300/75 text-[10px] leading-tight font-normal opacity-80 hover:opacity-100 transition-opacity break-words [overflow-wrap:anywhere]">
-                      <CornerDownRight className="w-2.5 h-2.5 text-sky-500/75 flex-shrink-0" />
-                      <span className="break-words [overflow-wrap:anywhere]">{trimmed}</span>
-                    </div>
-                  ) : isDivert ? (
-                    <div className="ml-1.5 sm:ml-2 inline-flex max-w-full flex-wrap items-center gap-1 px-1.5 py-[1px] rounded bg-gray-100/80 dark:bg-gray-800/70 text-[9.5px] leading-tight font-mono text-[#5f6368]/75 dark:text-[#9aa0a6]/65 opacity-75 hover:opacity-100 transition-opacity break-all">
-                      <span>{trimmed}</span>
-                    </div>
-                  ) : (
+                  ) : isKnot ? (() => {
+                    const knotName = trimmed.replace(/^=+\s*/, '').replace(/\s*=+$/, '');
+                    const incoming = inkAnalysis.incomingCountMap[knotName] || 0;
+                    const words = inkAnalysis.knotWordCountMap[knotName] || 0;
+                    const isCollapsed = collapsedSceneNames.includes(knotName);
+                    const sceneIndex = chapterScenes.findIndex(
+                      (s) => s.name === knotName && s.startLineIdx === idx
+                    );
+                    const sceneObj = sceneIndex !== -1 ? chapterScenes[sceneIndex] : undefined;
+                    const isIsolated = Boolean(sceneObj && isolatedSceneId === sceneObj.id);
+                    const isDropTarget =
+                      dropSceneIdx === sceneIndex &&
+                      dragSceneIdx !== null &&
+                      dragSceneIdx !== sceneIndex;
+                    return (
+                      <div
+                        draggable={sceneIndex !== -1 && chapterScenes.length > 1}
+                        onDragStart={(e) => {
+                          e.stopPropagation();
+                          setDragSceneIdx(sceneIndex);
+                        }}
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          if (sceneIndex !== -1 && dropSceneIdx !== sceneIndex) {
+                            setDropSceneIdx(sceneIndex);
+                          }
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          if (
+                            dragSceneIdx !== null &&
+                            sceneIndex !== -1 &&
+                            dragSceneIdx !== sceneIndex
+                          ) {
+                            const reordered = reorderScenesInText(
+                              activeChapter.content,
+                              dragSceneIdx,
+                              sceneIndex
+                            );
+                            if (reordered !== activeChapter.content) {
+                              onUpdateChapterContent(reordered);
+                              onToast?.(`Moved "${knotName}"`, 'info');
+                            }
+                          }
+                          setDragSceneIdx(null);
+                          setDropSceneIdx(null);
+                        }}
+                        onDragEnd={() => {
+                          setDragSceneIdx(null);
+                          setDropSceneIdx(null);
+                        }}
+                        className={`group/scene my-0.5 inline-flex max-w-full flex-wrap items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] leading-tight font-medium transition-all break-words [overflow-wrap:anywhere] ${
+                          isDropTarget
+                            ? 'ring-2 ring-amber-500 bg-amber-500/25 border-amber-500 text-amber-900 dark:text-white'
+                            : 'bg-amber-500/[0.08] border-amber-500/20 text-amber-800 dark:text-amber-300 hover:bg-amber-500/15'
+                        } ${chapterScenes.length > 1 ? 'cursor-grab active:cursor-grabbing' : ''}`}
+                      >
+                        {chapterScenes.length > 1 && (
+                          <GripVertical className="w-2.5 h-2.5 opacity-40 group-hover/scene:opacity-90 flex-shrink-0" />
+                        )}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleSceneCollapsed(knotName);
+                          }}
+                          className="p-0.2 rounded hover:bg-amber-500/20 transition-colors"
+                          title={isCollapsed ? 'Expand Scene' : 'Collapse Scene'}
+                          aria-label={isCollapsed ? 'Expand Scene' : 'Collapse Scene'}
+                        >
+                          {isCollapsed ? (
+                            <ChevronRight className="w-2.5 h-2.5 text-amber-500" />
+                          ) : (
+                            <ChevronDown className="w-2.5 h-2.5 text-amber-500" />
+                          )}
+                        </button>
+                        <GitBranch className="w-2.5 h-2.5 text-amber-500/80 flex-shrink-0" />
+                        <span className="break-words [overflow-wrap:anywhere]">{knotName}</span>
+                        {incoming > 0 && (
+                          <span className="px-1 rounded bg-amber-500/15 text-[9px] font-mono">
+                            ←{incoming}
+                          </span>
+                        )}
+                        <span className="text-[9px] font-mono opacity-60">{words}w</span>
+                        {isCollapsed && sceneObj && (
+                          <span className="text-[9px] opacity-55 italic">
+                            ({sceneObj.choiceCount}c)
+                          </span>
+                        )}
+                        {sceneObj && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setIsolatedSceneId((curr) => (curr === sceneObj.id ? null : sceneObj.id));
+                            }}
+                            className={`inline-flex items-center gap-0.5 px-1 rounded text-[9px] transition-all ${
+                              isIsolated
+                                ? 'bg-amber-500 text-white'
+                                : 'opacity-0 group-hover/scene:opacity-100 hover:bg-amber-500/20'
+                            }`}
+                            title={isIsolated ? 'Exit Single-Scene Focus' : 'Focus Only This Scene'}
+                          >
+                            <Focus className="w-2.5 h-2.5" />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })() : isChoice ? (() => {
+                    const targetMatch = trimmed.match(/->\s*([a-zA-Z0-9_-]+)$/);
+                    const target = targetMatch?.[1];
+                    const isEnd = target?.toUpperCase() === 'END';
+                    const targetLine = target ? inkAnalysis.knotLineMap[target] : undefined;
+                    const isValid = isEnd || targetLine !== undefined;
+                    return (
+                      <div className="ml-1.5 sm:ml-2 my-0.5 inline-flex max-w-[calc(100%-0.5rem)] flex-wrap items-center gap-1.5 px-2 py-1 rounded-xl bg-sky-500/[0.08] border border-sky-500/20 text-sky-800 dark:text-sky-300 text-[11px] leading-tight font-medium transition-all hover:bg-sky-500/15 break-words [overflow-wrap:anywhere]">
+                        <CornerDownRight className="w-3 h-3 text-sky-500 flex-shrink-0" />
+                        <span className="break-words [overflow-wrap:anywhere]">{trimmed.replace(/->\s*[a-zA-Z0-9_-]+$/, '').trim()}</span>
+                        {target && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (targetLine !== undefined) jumpToLocalLine(targetLine);
+                            }}
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.2 rounded-md font-mono text-[10px] transition-colors ${
+                              isEnd
+                                ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300'
+                                : isValid
+                                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/25 cursor-pointer'
+                                : 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                            }`}
+                            title={
+                              isEnd
+                                ? 'Ends branch'
+                                : isValid
+                                ? `Jump to ${target}`
+                                : `Missing knot "${target}"`
+                            }
+                          >
+                            {!isValid && <AlertTriangle className="w-2.5 h-2.5" />}
+                            <span>→ {target}</span>
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })() : isDivert ? (() => {
+                    const targetMatch = trimmed.match(/^->\s*([a-zA-Z0-9_-]+)$/);
+                    const target = targetMatch?.[1];
+                    const isEnd = target?.toUpperCase() === 'END';
+                    const targetLine = target ? inkAnalysis.knotLineMap[target] : undefined;
+                    const isValid = isEnd || targetLine !== undefined;
+                    return (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (targetLine !== undefined) jumpToLocalLine(targetLine);
+                        }}
+                        className={`ml-1.5 sm:ml-2 my-0.5 inline-flex max-w-full flex-wrap items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] leading-tight font-mono transition-colors break-all ${
+                          isEnd
+                            ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                            : isValid
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/25 cursor-pointer'
+                            : 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                        }`}
+                        title={
+                          isEnd
+                            ? 'Ends branch'
+                            : isValid
+                            ? `Jump to ${target}`
+                            : `Missing knot "${target}"`
+                        }
+                      >
+                        {!isValid && <AlertTriangle className="w-2.5 h-2.5" />}
+                        <span>{trimmed}</span>
+                      </button>
+                    );
+                  })() : (
                     <p className="leading-relaxed break-words whitespace-pre-wrap [overflow-wrap:anywhere]">
                       {renderFormattedText(line, idx, lines.slice(0, idx).reduce((sum, item) => sum + item.length + 1, 0))}
                     </p>
@@ -849,8 +1406,80 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
                 </div>
               )}
             </React.Fragment>
-          );
-        })}
+      );
+    };
+
+    if (splitSceneView && chapterScenes.length >= 2) {
+      const leftScene = chapterScenes[Math.min(splitLeftSceneIdx, chapterScenes.length - 1)];
+      const rightScene = chapterScenes[Math.min(splitRightSceneIdx, chapterScenes.length - 1)];
+      return (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+          {[
+            { scene: leftScene, selectedIdx: Math.min(splitLeftSceneIdx, chapterScenes.length - 1), onChange: setSplitLeftSceneIdx },
+            { scene: rightScene, selectedIdx: Math.min(splitRightSceneIdx, chapterScenes.length - 1), onChange: setSplitRightSceneIdx },
+          ].map((pane, pIdx) => (
+            <div
+              key={pIdx}
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => {
+                e.preventDefault();
+                if (dragSceneIdx !== null) {
+                  pane.onChange(dragSceneIdx);
+                  setDragSceneIdx(null);
+                  setDropSceneIdx(null);
+                }
+              }}
+              className="rounded-2xl border border-[var(--border-subtle)] bg-black/[0.015] dark:bg-white/[0.015] p-3.5 space-y-2 min-w-0 transition-colors"
+            >
+              <div className="flex items-center justify-between gap-2 pb-2 border-b border-[var(--border-subtle)]/70">
+                <select
+                  value={pane.selectedIdx}
+                  onChange={(e) => pane.onChange(Number(e.target.value))}
+                  className="bg-transparent text-xs font-semibold text-amber-600 dark:text-amber-400 focus:outline-none truncate max-w-full cursor-pointer"
+                >
+                  {chapterScenes.map((s, sIdx) => (
+                    <option key={s.id} value={sIdx} className="bg-[var(--bg-surface)] text-[var(--text-primary)]">
+                      {s.title} ({s.wordCount}w)
+                    </option>
+                  ))}
+                </select>
+                <span className="text-[10px] font-mono text-[var(--text-secondary)] flex-shrink-0">
+                  {pane.scene.choiceCount}c
+                </span>
+              </div>
+              <div className="space-y-0.5">
+                {lines
+                  .slice(pane.scene.startLineIdx, pane.scene.endLineIdx + 1)
+                  .map((line, offset) => renderLineBlock(line, pane.scene.startLineIdx + offset, true))}
+              </div>
+            </div>
+          ))}
+        </div>
+      );
+    }
+
+    return (
+      <div className="space-y-0.5">
+        {dragSceneIdx !== null && chapterScenes.length >= 2 && (
+          <div
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={(e) => {
+              e.preventDefault();
+              const otherIdx = dragSceneIdx === 0 ? 1 : 0;
+              setSplitLeftSceneIdx(otherIdx);
+              setSplitRightSceneIdx(dragSceneIdx);
+              setSplitSceneView(true);
+              setDragSceneIdx(null);
+              setDropSceneIdx(null);
+              onToast?.('Opened scenes side-by-side', 'info');
+            }}
+            className="mb-2 px-3 py-1.5 rounded-xl border border-dashed border-amber-500/60 bg-amber-500/10 text-[11px] font-semibold text-amber-700 dark:text-amber-300 flex items-center justify-center gap-1.5 animate-fade-in"
+          >
+            <Columns2 className="w-3.5 h-3.5" />
+            <span>Drop here to place scenes side-by-side (2-Col)</span>
+          </div>
+        )}
+        {lines.map((line, idx) => renderLineBlock(line, idx))}
 
         {/* Bottom insertion button */}
         <div className="pt-1.5">
@@ -900,6 +1529,49 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
             >
               <ChevronLeft className="w-3.5 h-3.5" />
             </button>
+
+            <div className="w-5 h-px bg-[var(--border-subtle)] my-0.5" />
+
+            {/* Undo / Redo / Find */}
+            {onUndo && (
+              <button
+                type="button"
+                onClick={onUndo}
+                disabled={!canUndo}
+                className="p-1.5 rounded-xl text-[var(--text-secondary)] hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-30 transition-colors"
+                title="Undo (Ctrl+Z)"
+                aria-label="Undo"
+              >
+                <Undo2 className="w-4 h-4" />
+              </button>
+            )}
+            {onRedo && (
+              <button
+                type="button"
+                onClick={onRedo}
+                disabled={!canRedo}
+                className="p-1.5 rounded-xl text-[var(--text-secondary)] hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-30 transition-colors"
+                title="Redo (Ctrl+Shift+Z)"
+                aria-label="Redo"
+              >
+                <Redo2 className="w-4 h-4" />
+              </button>
+            )}
+            {onOpenFind && (
+              <button
+                type="button"
+                onClick={onOpenFind}
+                className={`p-1.5 rounded-xl transition-colors ${
+                  findOpen
+                    ? 'bg-amber-500/15 text-amber-500'
+                    : 'text-[var(--text-secondary)] hover:bg-black/5 dark:hover:bg-white/10'
+                }`}
+                title="Find & Replace (Ctrl+F)"
+                aria-label="Find and Replace"
+              >
+                <Search className="w-4 h-4" />
+              </button>
+            )}
 
             <div className="w-5 h-px bg-[var(--border-subtle)] my-0.5" />
 
@@ -1046,9 +1718,29 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
           onMouseLeave={handleMouseLeave}
           className="flex-1 overflow-y-auto overflow-x-hidden pl-2 sm:pl-3 pr-7 sm:pr-8 py-1.5 sm:py-2"
         >
+          {findOpen && onCloseFind && onSelectChapter && onUpdateChapterById && (
+            <FindReplaceBar
+              isOpen={findOpen}
+              onClose={onCloseFind}
+              chapters={chapters.length > 0 ? chapters : story.chapters}
+              activeChapterId={activeChapter.id}
+              onSelectChapter={onSelectChapter}
+              onUpdateChapterById={onUpdateChapterById}
+              onHighlightMatch={(_chId, start, end) => {
+                if (viewMode === 'raw' && textareaRef.current) {
+                  textareaRef.current.focus();
+                  textareaRef.current.setSelectionRange(start, end);
+                }
+              }}
+              onToast={onToast}
+            />
+          )}
           <div
             ref={cardRef}
-            className={`w-full rounded-2xl border shadow-keep transition-all duration-300 ${
+            style={{
+              maxWidth: zenWidth === 'full' ? '100%' : zenWidth,
+            }}
+            className={`w-full mx-auto rounded-2xl border shadow-keep transition-all duration-300 ${
               toolbarOpen ? 'pl-14 sm:pl-16' : 'pl-12 sm:pl-14'
             } pr-5 sm:pr-7 py-4 sm:py-5 min-h-full flex flex-col relative bg-[var(--bg-surface)] border-[var(--border-subtle)] min-w-0 overflow-hidden break-words`}
           >
@@ -1089,21 +1781,253 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
               );
             })}
 
-            {/* Floating Selection Comment Pill when text is highlighted */}
+            {/* Floating Selection Pill when text is highlighted */}
             {selectedText && commentPosition && (
-              <div className="fixed z-50 animate-fade-in" style={{ left: commentPosition.x, top: commentPosition.y }}>
+              <div
+                className="fixed z-50 flex items-center gap-1 p-1 rounded-full bg-[#202124]/95 garlea-glass border border-white/10 text-white shadow-xl animate-fade-in"
+                style={{ left: commentPosition.x, top: commentPosition.y }}
+              >
                 <button
                   type="button"
                   onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => { onOpenSuggestions(selectedText, selectedLineIdx ?? undefined, selectionRange?.start, selectionRange?.end); setSelectedText(''); setCommentPosition(null); }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#202124] hover:bg-black text-white text-xs font-semibold shadow-lg transition-all cursor-pointer"
+                  onClick={() => {
+                    onOpenSuggestions(selectedText, selectedLineIdx ?? undefined, selectionRange?.start, selectionRange?.end);
+                    setSelectedText('');
+                    setCommentPosition(null);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full hover:bg-white/15 text-xs font-semibold transition-colors cursor-pointer"
                   title="Comment on selection"
                 >
-                  <MessageSquarePlus className="w-3.5 h-3.5" />
+                  <MessageSquarePlus className="w-3.5 h-3.5 text-amber-400" />
                   <span>Comment</span>
+                </button>
+                <div className="w-px h-4 bg-white/15" />
+                <button
+                  type="button"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => {
+                    if (selectionRange) {
+                      const result = toggleInlineFormat(
+                        activeChapter.content,
+                        selectionRange.start,
+                        selectionRange.end,
+                        '**'
+                      );
+                      if (result.text !== activeChapter.content) {
+                        onUpdateChapterContent(result.text);
+                      }
+                    }
+                    setSelectedText('');
+                    setCommentPosition(null);
+                  }}
+                  className="p-1.5 rounded-full hover:bg-white/15 transition-colors"
+                  title="Toggle Bold"
+                >
+                  <Bold className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => {
+                    if (selectionRange) {
+                      const result = toggleInlineFormat(
+                        activeChapter.content,
+                        selectionRange.start,
+                        selectionRange.end,
+                        '*'
+                      );
+                      if (result.text !== activeChapter.content) {
+                        onUpdateChapterContent(result.text);
+                      }
+                    }
+                    setSelectedText('');
+                    setCommentPosition(null);
+                  }}
+                  className="p-1.5 rounded-full hover:bg-white/15 transition-colors"
+                  title="Toggle Italic"
+                >
+                  <Italic className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => {
+                    if (selectionRange) {
+                      const knotSlug = `knot_${Date.now().toString().slice(-4)}`;
+                      const before = activeChapter.content.slice(0, selectionRange.start);
+                      const sel = activeChapter.content.slice(selectionRange.start, selectionRange.end);
+                      const after = activeChapter.content.slice(selectionRange.end);
+                      const updated = `${before}-> ${knotSlug}${after}\n\n=== ${knotSlug} ===\n${sel}`;
+                      onUpdateChapterContent(updated);
+                      onToast?.(`Extracted selection to === ${knotSlug} ===`, 'success');
+                    }
+                    setSelectedText('');
+                    setCommentPosition(null);
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full hover:bg-white/15 text-[11px] font-semibold text-emerald-300 transition-colors"
+                  title="Extract selection into a new Ink knot"
+                >
+                  <GitBranch className="w-3 h-3" />
+                  <span>Extract Knot</span>
                 </button>
               </div>
             )}
+
+            {/* Breadcrumb Navigation Bar & Zen Controls */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 mb-3 border-b border-[var(--border-subtle)]/70 text-[11px] text-[var(--text-secondary)]">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="truncate max-w-[140px] font-medium">{story.title || 'Untitled'}</span>
+                <span className="opacity-40">›</span>
+                <span className="truncate max-w-[140px]">{activeChapter.title}</span>
+                {inkAnalysis.knotList.length > 0 && (
+                  <>
+                    <span className="opacity-40">›</span>
+                    <div className="relative">
+                      <button
+                        type="button"
+                        onClick={() => setKnotDropdownOpen((prev) => !prev)}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-500/10 text-amber-700 dark:text-amber-300 font-mono text-[10px] font-semibold hover:bg-amber-500/20 transition-colors"
+                      >
+                        <GitBranch className="w-3 h-3" />
+                        <span>{inkAnalysis.knotList.length} knots</span>
+                        <ChevronDown className="w-3 h-3 opacity-70" />
+                      </button>
+                      {knotDropdownOpen && (
+                        <div className="absolute left-0 top-full mt-1 w-56 py-1 rounded-xl bg-white/95 dark:bg-[#28292d]/95 garlea-glass border border-gray-200 dark:border-gray-700 shadow-xl z-40 max-h-56 overflow-y-auto animate-scale-in">
+                          {inkAnalysis.knotList.map((k) => (
+                            <button
+                              key={k.name}
+                              type="button"
+                              onClick={() => {
+                                jumpToLocalLine(k.lineIdx);
+                                setKnotDropdownOpen(false);
+                              }}
+                              className="w-full text-left px-3 py-1.5 text-xs hover:bg-amber-500/10 flex items-center justify-between gap-2"
+                            >
+                              <span className="font-mono truncate">{k.name}</span>
+                              <span className="text-[10px] opacity-60">{k.wordCount}w</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                {/* Story Health Linter Pill */}
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setHealthOpen((prev) => !prev)}
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-semibold transition-colors ${
+                      inkAnalysis.brokenLinks.length > 0
+                        ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                        : inkAnalysis.orphanKnots.length > 0
+                        ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                        : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                    }`}
+                    title="Inspect broken diverts & orphan knots"
+                  >
+                    <span>
+                      {inkAnalysis.brokenLinks.length === 0 && inkAnalysis.orphanKnots.length === 0
+                        ? '✓ Healthy'
+                        : `${inkAnalysis.brokenLinks.length} broken · ${inkAnalysis.orphanKnots.length} orphan`}
+                    </span>
+                  </button>
+                  {healthOpen && (
+                    <div className="absolute right-0 top-full mt-1 w-64 p-3 rounded-2xl bg-white/95 dark:bg-[#28292d]/95 garlea-glass border border-gray-200 dark:border-gray-700 shadow-xl z-40 space-y-2 animate-scale-in">
+                      <div className="text-[11px] font-bold">Chapter Ink Health</div>
+                      {inkAnalysis.brokenLinks.length === 0 && inkAnalysis.orphanKnots.length === 0 ? (
+                        <p className="text-[11px] text-emerald-600 dark:text-emerald-400">
+                          All diverts resolve cleanly and every scene is reachable.
+                        </p>
+                      ) : (
+                        <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                          {inkAnalysis.brokenLinks.map((b, i) => (
+                            <button
+                              key={`brk_${i}`}
+                              type="button"
+                              onClick={() => {
+                                jumpToLocalLine(b.lineIdx);
+                                setHealthOpen(false);
+                              }}
+                              className="w-full text-left px-2 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-300 text-[10px] font-mono"
+                            >
+                              {b.fromKnot}: missing → {b.target}
+                            </button>
+                          ))}
+                          {inkAnalysis.orphanKnots.map((o) => (
+                            <button
+                              key={`orp_${o.name}`}
+                              type="button"
+                              onClick={() => {
+                                jumpToLocalLine(o.lineIdx);
+                                setHealthOpen(false);
+                              }}
+                              className="w-full text-left px-2 py-1 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 text-[10px] font-mono"
+                            >
+                              Orphan knot: === {o.name} ===
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {chapterScenes.length >= 2 && (
+                  <button
+                    type="button"
+                    onClick={() => setSplitSceneView((prev) => !prev)}
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-semibold transition-colors ${
+                      splitSceneView
+                        ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300'
+                        : 'bg-black/5 dark:bg-white/5 hover:bg-black/10 dark:hover:bg-white/10'
+                    }`}
+                    title="View & edit two scenes side-by-side"
+                  >
+                    <Columns2 className="w-3 h-3" />
+                    <span>2-Col</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={cycleZenWidth}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-black/5 dark:bg-white/5 hover:bg-black/10 dark:hover:bg-white/10 text-[10px] font-mono transition-colors"
+                  title="Cycle Zen Page Width (Full / 85ch / 68ch / 58ch)"
+                >
+                  <Columns className="w-3 h-3" />
+                  <span>{zenWidth}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTypewriterMode((prev) => !prev)}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-semibold transition-colors ${
+                    typewriterMode
+                      ? 'bg-sky-500/20 text-sky-700 dark:text-sky-300'
+                      : 'bg-black/5 dark:bg-white/5 hover:bg-black/10 dark:hover:bg-white/10'
+                  }`}
+                  title="Toggle Typewriter Scrolling (locks active line at 45% height)"
+                >
+                  <span>Typewriter</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFocusSpotlight((prev) => !prev)}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-semibold transition-colors ${
+                    focusSpotlight
+                      ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300'
+                      : 'bg-black/5 dark:bg-white/5 hover:bg-black/10 dark:hover:bg-white/10'
+                  }`}
+                  title="Toggle Active-Block Spotlight (dims non-active lines)"
+                >
+                  <Focus className="w-3 h-3" />
+                  <span>Spotlight</span>
+                </button>
+              </div>
+            </div>
 
             {/* Story Title & Synopsis */}
             <input
@@ -1243,10 +2167,72 @@ export const StoryEditor: React.FC<StoryEditorProps> = ({
                 className={`w-full flex-1 bg-transparent mt-2 p-1 rounded-xl ${fontClass}`}
               >
                 {renderSheetView()}
+                {isolatedSceneId && chapterScenes.length > 1 && (() => {
+                  const currIdx = chapterScenes.findIndex((s) => s.id === isolatedSceneId);
+                  if (currIdx === -1) return null;
+                  const prevScene = currIdx > 0 ? chapterScenes[currIdx - 1] : null;
+                  const nextScene = currIdx < chapterScenes.length - 1 ? chapterScenes[currIdx + 1] : null;
+                  return (
+                    <div className="mt-8 pt-4 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2 text-xs">
+                      <button
+                        type="button"
+                        disabled={!prevScene}
+                        onClick={() => prevScene && setIsolatedSceneId(prevScene.id)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-black/5 dark:bg-white/5 hover:bg-black/10 dark:hover:bg-white/10 disabled:opacity-30 transition-colors"
+                      >
+                        <ArrowLeft className="w-3.5 h-3.5" />
+                        <span>{prevScene ? prevScene.title : 'First Scene'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setIsolatedSceneId(null)}
+                        className="px-3 py-1.5 rounded-xl bg-amber-500/15 text-amber-700 dark:text-amber-300 font-semibold hover:bg-amber-500/25 transition-colors"
+                      >
+                        Show All Scenes ({chapterScenes.length})
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!nextScene}
+                        onClick={() => nextScene && setIsolatedSceneId(nextScene.id)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-black/5 dark:bg-white/5 hover:bg-black/10 dark:hover:bg-white/10 disabled:opacity-30 transition-colors"
+                      >
+                        <span>{nextScene ? nextScene.title : 'Last Scene'}</span>
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  );
+                })()}
               </div>
             )}
           </div>
         </div>
+
+        {/* Right-Hand Scene Outline & Drag-to-Reorder Rail */}
+        <SceneOutlineRail
+          scenes={chapterScenes}
+          activeSceneId={
+            editingLineIdx !== null
+              ? chapterScenes.find(
+                  (s) => editingLineIdx >= s.startLineIdx && editingLineIdx <= s.endLineIdx
+                )?.id
+              : chapterScenes[0]?.id
+          }
+          isolatedSceneId={isolatedSceneId}
+          onJumpToScene={(scene) => {
+            if (isolatedSceneId) setIsolatedSceneId(scene.id);
+            jumpToLocalLine(scene.startLineIdx);
+          }}
+          onToggleIsolateScene={(sceneId) =>
+            setIsolatedSceneId((curr) => (curr === sceneId ? null : sceneId))
+          }
+          onReorderScenes={(fromIdx, toIdx) => {
+            const reordered = reorderScenesInText(activeChapter.content, fromIdx, toIdx);
+            if (reordered !== activeChapter.content) {
+              onUpdateChapterContent(reordered);
+              onToast?.('Reordered scenes', 'info');
+            }
+          }}
+        />
       </div>
     </div>
   );

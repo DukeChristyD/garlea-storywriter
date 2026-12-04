@@ -100,3 +100,19 @@
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(128, 134, 139, 0.55);
 }
+
+/* Tactile glass surface for floating toolbars and command overlays */
+.garlea-glass {
+  backdrop-filter: blur(14px) saturate(150%);
+  -webkit-backdrop-filter: blur(14px) saturate(150%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
