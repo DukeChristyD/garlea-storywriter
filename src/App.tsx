@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   Send,
   Sparkles,
@@ -21,13 +21,17 @@ import {
   Keyboard,
   Search,
   Menu,
+  ListTree,
+  Users,
+  MessageSquarePlus,
+  Loader2,
 } from 'lucide-react';
 import { THEMES, getThemeDefinition, isDarkTheme } from './constants/themes';
 import {
   AppSettings,
   Chapter,
   CharacterProfile,
-  FirebaseCustomConfig,
+  CommentReply,
   Story,
   StoryAccentColor,
   StorySuggestion,
@@ -35,34 +39,67 @@ import {
   UserProfile,
 } from './types/story';
 import {
+  getFirebaseInstances,
   initFirebase,
   signInAnonymouslyWithFirebase,
   signOutCurrentUser,
   subscribeToAuth,
 } from './services/firebase';
 import {
+  DELETE,
+  SaveStatus,
+  StoryPatch,
+  appendToArray,
+  deleteStoryFromCloud,
+  enqueueStoryPatch,
+  flushAllStories,
+  flushStory,
   loadLocalStories,
   loadSettings,
+  paths,
   saveLocalStories,
   saveSettings,
   subscribeToCloudStories,
+  subscribeToSaveErrors,
+  subscribeToSaveStatus,
   syncStoryToCloud,
-  deleteStoryFromCloud,
 } from './services/storageService';
-import { completeDiscordSignIn, beginDiscordSignIn, sendDiscordStoryNotification, sendGarleaPublishWebhook } from './services/discordService';
-import { getFirebaseInstances } from './services/firebase';
+import { completeDiscordSignIn, beginDiscordSignIn, sendDiscordStoryNotification } from './services/discordService';
 import {
   createStoryVersionSnapshot,
+  deleteStoryVersions,
   getStoryVersions,
 } from './services/versionService';
+import {
+  ChapterCollaboration,
+  CollaboratorPresence,
+  PresenceHandle,
+  PresenceState,
+  collaboratorColor,
+  createPresenceSessionId,
+  deleteChapterCollaboration,
+  replaceChapterContentRemotely,
+  startPresence,
+  subscribeToCollaboratorPresence,
+} from './services/collaborationService';
+import {
+  ChapterSceneBlock,
+  appendScene,
+  parseChapterScenes,
+  removeSceneFromText,
+  renameSceneInText,
+  reorderScenesInText,
+  uniqueSceneName,
+} from './utils/formattingAndScenes';
 import { IntroLoginScreen, DiscordLogo } from './components/IntroLoginScreen';
 import { ChromeTabSidebar } from './components/ChromeTabSidebar';
 import { ChapterList } from './components/ChapterList';
-import { StoryEditor } from './components/StoryEditor';
+import { EditorCommentRange, StoryEditor } from './components/StoryEditor';
 import { CharactersDrawer } from './components/CharactersDrawer';
-import { SuggestionsDrawer } from './components/SuggestionsDrawer';
+import { CommentDraft, SuggestionsDrawer } from './components/SuggestionsDrawer';
+import { ScenesDrawer } from './components/ScenesDrawer';
+import { DrawerEdgeTabs } from './components/DrawerShell';
 import { VersionHistoryModal } from './components/VersionHistoryModal';
-import { SyncConflictModal } from './components/SyncConflictModal';
 import { InkPlaytestModal } from './components/InkPlaytestModal';
 import { FlowchartExportModal } from './components/FlowchartExportModal';
 import { SettingsModal } from './components/SettingsModal';
@@ -72,14 +109,8 @@ import { AmbientSprintWidget } from './components/AmbientSprintWidget';
 import { SplitPlaytestPane } from './components/SplitPlaytestPane';
 import { ExportStudioModal } from './components/ExportStudioModal';
 import { ConfirmationModal } from './components/ConfirmationModal';
-import {
-  ChapterCollaboration,
-  CollaboratorPresence,
-  createPresenceSessionId,
-  removeCollaboratorPresence,
-  setCollaboratorPresence,
-  subscribeToCollaboratorPresence,
-} from './services/collaborationService';
+
+type RightDrawer = 'scenes' | 'characters' | 'comments' | null;
 
 export function App() {
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
@@ -94,8 +125,7 @@ export function App() {
   const [searchQuery, setSearchQuery] = useState('');
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [charactersOpen, setCharactersOpen] = useState(false);
-  const [suggestionsOpen, setSuggestionsOpen] = useState(false);
+  const [rightDrawer, setRightDrawer] = useState<RightDrawer>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [playtestOpen, setPlaytestOpen] = useState(false);
   const [flowchartOpen, setFlowchartOpen] = useState(false);
@@ -113,6 +143,8 @@ export function App() {
   const previewDropdownRef = useRef<HTMLDivElement>(null);
   const [themeDropdownOpen, setThemeDropdownOpen] = useState(false);
   const themeDropdownRef = useRef<HTMLDivElement>(null);
+  const [isolatedSceneId, setIsolatedSceneId] = useState<string | null>(null);
+  const [cursorLineIdx, setCursorLineIdx] = useState<number | null>(null);
 
   // Close header dropdowns on click outside
   useEffect(() => {
@@ -130,27 +162,21 @@ export function App() {
     }
   }, [previewDropdownOpen, themeDropdownOpen]);
 
-  // Inline suggestion linking
-  const [activeSuggestionQuote, setActiveSuggestionQuote] = useState<string>('');
-  const [activeSuggestionLineIdx, setActiveSuggestionLineIdx] = useState<number | undefined>(undefined);
-  const [activeSuggestionRange, setActiveSuggestionRange] = useState<{ start: number; end: number } | null>(null);
+  // Comments
+  const [commentDraft, setCommentDraft] = useState<CommentDraft | null>(null);
   const [focusedSuggestionId, setFocusedSuggestionId] = useState<string | null>(null);
 
   const [versions, setVersions] = useState<StoryVersion[]>([]);
-  const [remoteConflictStory, setRemoteConflictStory] = useState<Story | null>(null);
   const [isSaving, setIsSaving] = useState(false);
-  const [draftDirtyIds, setDraftDirtyIds] = useState<string[]>([]);
-  const [cloudSaveStates, setCloudSaveStates] = useState<Record<string, 'saving' | 'error'>>({});
-  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+  const [saveStatuses, setSaveStatuses] = useState<Record<string, SaveStatus>>({});
+  const [contentDirtyIds, setContentDirtyIds] = useState<string[]>([]);
   const [collaborators, setCollaborators] = useState<CollaboratorPresence[]>([]);
+  const [collabReadyTick, setCollabReadyTick] = useState(0);
   const collaborationRef = useRef<ChapterCollaboration | null>(null);
   const presenceSessionRef = useRef(createPresenceSessionId());
-  const presenceCursorRef = useRef(0);
-  const presencePointerRef = useRef<{ x: number; y: number; visible?: boolean }>({ x: 0, y: 0, visible: false });
-  const presenceEditingRef = useRef(false);
-  const presenceLineIdxRef = useRef(0);
-  const presenceThrottleTimerRef = useRef<number | null>(null);
-  const lastPresenceSendTimeRef = useRef(0);
+  const presenceHandleRef = useRef<PresenceHandle | null>(null);
+  const presencePatchRef = useRef<Partial<PresenceState>>({});
+  const presenceTimerRef = useRef<number | null>(null);
 
   // Confirmation Modals State
   const [publishModalOpen, setPublishModalOpen] = useState(false);
@@ -166,12 +192,12 @@ export function App() {
     }>
   >([]);
 
-  // Local Undo/Redo fallback stacks when Yjs collaboration is inactive
-  const localHistoryRef = useRef<Record<string, { undo: string[]; redo: string[] }>>({});
   const [historyTick, setHistoryTick] = useState(0);
 
   const activeStoryRef = useRef<Story | null>(null);
-  const unsavedRef = useRef<boolean>(false);
+  const activeChapterIdRef = useRef<string>('');
+  const storiesRef = useRef<Story[]>([]);
+  storiesRef.current = stories;
 
   const showToast = useCallback(
     (msg: string, type: 'success' | 'info' | 'error' | 'warning' = 'success') => {
@@ -202,6 +228,7 @@ export function App() {
   useEffect(() => {
     // Bootstrap from VITE_FIREBASE_* so stale local settings cannot override the project env.
     let unsubscribe = () => {};
+    let cancelled = false;
     initFirebase().then(async () => {
       try {
         const { auth } = getFirebaseInstances();
@@ -215,6 +242,7 @@ export function App() {
       } catch (err) {
         setAuthError(err instanceof Error ? err.message : 'Discord Sign-In failed.');
       }
+      if (cancelled) return;
       unsubscribe = subscribeToAuth((firebaseUser) => {
         if (!firebaseUser) {
           localStorage.removeItem('garlea_discord_profile_v1');
@@ -231,10 +259,15 @@ export function App() {
         }
       });
     });
-    return () => unsubscribe();
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
   }, []);
 
-  // Load initial stories once logged in
+  // Load stories once logged in: local cache paints instantly, then one Firestore
+  // listener keeps every story live. Local unflushed edits are overlaid by the storage
+  // layer; the open chapter's text always comes from the live Yjs document.
   useEffect(() => {
     if (!user) return;
     const initial = loadLocalStories();
@@ -243,106 +276,146 @@ export function App() {
     setActiveStoryId(initial[0]?.id || null);
     setActiveChapterId(initial[0]?.chapters[0]?.id || '');
 
-    // Subscribe to real-time Firebase Firestore changes
-    const unsubCloud = subscribeToCloudStories((cloudStories) => {
+    const unsubCloud = subscribeToCloudStories(
+      (cloudStories, meta) => {
         if (!activeStoryRef.current && cloudStories.length > 0) {
           const first = cloudStories[0];
           setActiveStoryId(first.id);
           setActiveChapterId(first.chapters[0]?.id || '');
-          setOpenTabIds(cloudStories.map((story) => story.id));
         }
-        setStories((prevLocal) => {
-          const currentActive = activeStoryRef.current;
-          if (currentActive) {
-            const remoteMatch = cloudStories.find((c) => c.id === currentActive.id);
-            if (
-              remoteMatch &&
-              remoteMatch.revision > currentActive.revision &&
-              remoteMatch.lastEditedBy?.uid !== user.uid
-            ) {
-              setRemoteConflictStory(remoteMatch);
-            }
-          }
-
-          // Merge non-conflicting remote stories
-          const mergedMap = new Map<string, Story>();
-          prevLocal.forEach((s) => mergedMap.set(s.id, s));
-          cloudStories.forEach((remote) => {
-            const local = mergedMap.get(remote.id);
-            if (!local || (remote.updatedAt > local.updatedAt && remote.id !== currentActive?.id)) {
-              mergedMap.set(remote.id, remote);
-            }
-          });
-          const merged = Array.from(mergedMap.values());
-          saveLocalStories(merged);
-          return merged;
+        setOpenTabIds((tabs) => {
+          const known = new Set(cloudStories.map((s) => s.id));
+          const kept = meta.fromCache ? tabs : tabs.filter((id) => known.has(id));
+          return kept.length ? kept : cloudStories.map((s) => s.id);
         });
+        setStories((prev) => {
+          const collab = collaborationRef.current;
+          const activeId = activeStoryRef.current?.id;
+          const chapterId = activeChapterIdRef.current;
+          const merged = cloudStories.map((remote) => {
+            if (remote.id !== activeId || !collab?.isReady) return remote;
+            const liveText = collab.getText();
+            return {
+              ...remote,
+              chapters: remote.chapters.map((c) => (c.id === chapterId ? { ...c, content: liveText } : c)),
+            };
+          });
+          // While only the offline cache has answered, keep local-only stories visible.
+          const result = meta.fromCache
+            ? [...merged, ...prev.filter((p) => !merged.some((m) => m.id === p.id))]
+            : merged;
+          saveLocalStories(result);
+          return result;
+        });
+      },
+      (error) => showToast(`Live sync paused: ${error.message}`, 'warning')
+    );
+    const unsubStatus = subscribeToSaveStatus(setSaveStatuses);
+    const unsubErrors = subscribeToSaveErrors((_storyId, error) => {
+      showToast(`Couldn't save to the cloud yet — your changes are kept and will retry. (${error instanceof Error ? error.message : 'network error'})`, 'warning');
     });
-    return () => unsubCloud();
-  }, [user]);
+    return () => {
+      unsubCloud();
+      unsubStatus();
+      unsubErrors();
+    };
+  }, [user, showToast]);
 
   const activeStory = stories.find((s) => s.id === activeStoryId) || stories[0] || null;
-  const activeDraftDirty = Boolean(activeStory && draftDirtyIds.includes(activeStory.id));
-  const activeIsSaving = Boolean(activeStory && cloudSaveStates[activeStory.id] === 'saving');
-  const activeSaveFailed = Boolean(activeStory && cloudSaveStates[activeStory.id] === 'error');
   activeStoryRef.current = activeStory;
-  unsavedRef.current = hasUnsavedChanges;
 
   const activeChapter =
     activeStory?.chapters.find((c) => c.id === activeChapterId) ||
     activeStory?.chapters[0] ||
     null;
+  activeChapterIdRef.current = activeChapter?.id || '';
 
-  const syncPresence = useCallback(
-    (forceImmediate = false) => {
-      if (!user || !activeStory || !activeChapter) return;
-      const now = Date.now();
-      const timeSinceLast = now - lastPresenceSendTimeRef.current;
+  const activeSaveStatus: SaveStatus = activeStory
+    ? contentDirtyIds.includes(activeStory.id) && saveStatuses[activeStory.id] !== 'error'
+      ? saveStatuses[activeStory.id] === 'saving' ? 'saving' : 'pending'
+      : saveStatuses[activeStory.id] || 'saved'
+    : 'saved';
 
-      const runUpdate = () => {
-        lastPresenceSendTimeRef.current = Date.now();
-        if (presenceThrottleTimerRef.current !== null) {
-          window.clearTimeout(presenceThrottleTimerRef.current);
-          presenceThrottleTimerRef.current = null;
-        }
-        void setCollaboratorPresence(
-          activeStory.id,
-          activeChapter.id,
-          user,
-          presenceSessionRef.current,
-          presenceCursorRef.current,
-          presencePointerRef.current.x,
-          presencePointerRef.current.y,
-          presenceEditingRef.current,
-          presenceLineIdxRef.current,
-          presencePointerRef.current.visible ?? true
-        );
-      };
-
-      if (forceImmediate || timeSinceLast >= 80) {
-        runUpdate();
-      } else if (presenceThrottleTimerRef.current === null) {
-        presenceThrottleTimerRef.current = window.setTimeout(runUpdate, 80 - timeSinceLast);
-      }
-    },
-    [user, activeStory?.id, activeChapter?.id]
+  const editorStamp = useCallback(
+    () => ({ uid: user?.uid || '', name: user?.displayName || 'Writer', email: user?.email || '' }),
+    [user]
   );
 
-  useEffect(() => {
-    if (!user || !activeStory || !activeChapter) {
-      setCollaborators([]);
-      return;
-    }
+  /* ------------------------------------------------------------------------ */
+  /* Chapter text autosave (Yjs → Firestore plain-text copy)                   */
+  /* ------------------------------------------------------------------------ */
+  // Live text sync goes through the Realtime Database. Firestore keeps a durable
+  // plain-text copy for exports, history and the story list, written at most once
+  // per autosave interval while someone is typing (not per keystroke).
+  const contentSaveTimerRef = useRef<number | null>(null);
+  const dirtyContentRef = useRef<{ storyId: string; chapterId: string } | null>(null);
 
+  const flushContentAutosave = useCallback((contentOverride?: string) => {
+    if (contentSaveTimerRef.current !== null) window.clearTimeout(contentSaveTimerRef.current);
+    contentSaveTimerRef.current = null;
+    const dirty = dirtyContentRef.current;
+    if (!dirty) return;
+    dirtyContentRef.current = null;
+    const collab = collaborationRef.current;
+    const content =
+      contentOverride ??
+      (collab?.isReady && activeChapterIdRef.current === dirty.chapterId
+        ? collab.getText()
+        : storiesRef.current.find((s) => s.id === dirty.storyId)?.chapters.find((c) => c.id === dirty.chapterId)?.content);
+    setContentDirtyIds((ids) => ids.filter((id) => id !== dirty.storyId));
+    if (content === undefined) return;
+    const now = Date.now();
+    enqueueStoryPatch(
+      dirty.storyId,
+      {
+        [paths.chapterField(dirty.chapterId, 'content')]: content,
+        [paths.chapterField(dirty.chapterId, 'updatedAt')]: now,
+        [paths.chapterField(dirty.chapterId, 'updatedBy')]: user?.displayName || 'Writer',
+        updatedAt: now,
+        lastEditedBy: editorStamp(),
+      },
+      { immediate: true }
+    );
+  }, [user, editorStamp]);
+
+  const scheduleContentAutosave = useCallback((storyId: string, chapterId: string) => {
+    const dirty = dirtyContentRef.current;
+    if (dirty && (dirty.storyId !== storyId || dirty.chapterId !== chapterId)) flushContentAutosave();
+    dirtyContentRef.current = { storyId, chapterId };
+    setContentDirtyIds((ids) => (ids.includes(storyId) ? ids : [...ids, storyId]));
+    if (contentSaveTimerRef.current === null) {
+      const seconds = Math.max(10, settings.autoSaveSeconds || 30);
+      contentSaveTimerRef.current = window.setTimeout(() => flushContentAutosave(), seconds * 1000);
+    }
+  }, [flushContentAutosave, settings.autoSaveSeconds]);
+
+  useEffect(() => {
+    const flush = () => flushContentAutosave();
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flush();
+    };
+    window.addEventListener('pagehide', flush);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [flushContentAutosave]);
+
+  /* ------------------------------------------------------------------------ */
+  /* Live chapter document                                                     */
+  /* ------------------------------------------------------------------------ */
+  useEffect(() => {
+    if (!user || !activeStory || !activeChapter) return;
     const storyId = activeStory.id;
     const chapterId = activeChapter.id;
-    const sessionId = presenceSessionRef.current;
 
     const collaboration = new ChapterCollaboration({
       storyId,
       chapterId,
+      sessionId: presenceSessionRef.current,
       initialContent: activeChapter.content,
-      onContentChange: (content) => {
+      onContentChange: (content, local) => {
         setStories((previous) => {
           let changed = false;
           const next = previous.map((story) => {
@@ -350,47 +423,84 @@ export function App() {
             const nextChapters = story.chapters.map((chapter) => {
               if (chapter.id !== chapterId || chapter.content === content) return chapter;
               changed = true;
-              return {
-                ...chapter,
-                content,
-                updatedAt: Date.now(),
-                updatedBy: user.displayName || 'Writer',
-              };
+              return local
+                ? { ...chapter, content, updatedAt: Date.now(), updatedBy: user.displayName || 'Writer' }
+                : { ...chapter, content };
             });
             return changed ? { ...story, chapters: nextChapters } : story;
           });
           if (changed) saveLocalStories(next);
           return changed ? next : previous;
         });
-        setHasUnsavedChanges(true);
-        setDraftDirtyIds((ids) => ids.includes(storyId) ? ids : [...ids, storyId]);
+        if (local) scheduleContentAutosave(storyId, chapterId);
+        setHistoryTick((t) => t + 1);
       },
+      onReady: () => setCollabReadyTick((t) => t + 1),
     });
     collaborationRef.current = collaboration;
 
-    const unsubscribePresence = subscribeToCollaboratorPresence(
-      storyId,
-      setCollaborators,
-      (error) => console.error('Collaborator presence sync failed:', error)
-    );
-
-    syncPresence(true);
-    const heartbeat = window.setInterval(() => {
-      syncPresence(true);
-    }, 15_000);
-
     return () => {
-      if (presenceThrottleTimerRef.current !== null) {
-        window.clearTimeout(presenceThrottleTimerRef.current);
-        presenceThrottleTimerRef.current = null;
+      if (dirtyContentRef.current?.chapterId === chapterId && collaboration.isReady) {
+        flushContentAutosave(collaboration.getText());
       }
-      window.clearInterval(heartbeat);
-      unsubscribePresence();
-      void removeCollaboratorPresence(storyId, sessionId);
       collaboration.destroy();
-      collaborationRef.current = null;
+      if (collaborationRef.current === collaboration) collaborationRef.current = null;
     };
-  }, [user, activeStory?.id, activeChapter?.id, syncPresence]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.uid, activeStory?.id, activeChapter?.id]);
+
+  /* ------------------------------------------------------------------------ */
+  /* Presence (one registration per story; small throttled partial updates)    */
+  /* ------------------------------------------------------------------------ */
+  useEffect(() => {
+    if (!user || !activeStory) {
+      setCollaborators([]);
+      return;
+    }
+    const storyId = activeStory.id;
+    const handle = startPresence(storyId, user, presenceSessionRef.current, {
+      chapterId: activeChapterIdRef.current,
+      cursorOffset: 0,
+      pointerX: 0,
+      pointerY: 0,
+      isEditing: false,
+      activeLineIdx: 0,
+      pointerVisible: false,
+    });
+    presenceHandleRef.current = handle;
+    const unsubscribe = subscribeToCollaboratorPresence(storyId, setCollaborators, (error) =>
+      console.error('Collaborator presence sync failed:', error)
+    );
+    const heartbeat = window.setInterval(() => handle.update({}), 25_000);
+    return () => {
+      window.clearInterval(heartbeat);
+      if (presenceTimerRef.current !== null) window.clearTimeout(presenceTimerRef.current);
+      presenceTimerRef.current = null;
+      presencePatchRef.current = {};
+      unsubscribe();
+      handle.stop();
+      if (presenceHandleRef.current === handle) presenceHandleRef.current = null;
+      setCollaborators([]);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.uid, activeStory?.id]);
+
+  const sendPresence = useCallback((patch: Partial<PresenceState>, delayMs = 120) => {
+    Object.assign(presencePatchRef.current, patch);
+    if (presenceTimerRef.current !== null) return;
+    presenceTimerRef.current = window.setTimeout(() => {
+      presenceTimerRef.current = null;
+      const pending = presencePatchRef.current;
+      presencePatchRef.current = {};
+      presenceHandleRef.current?.update(pending);
+    }, delayMs);
+  }, []);
+
+  useEffect(() => {
+    if (activeChapter?.id) sendPresence({ chapterId: activeChapter.id, cursorOffset: 0, activeLineIdx: 0 }, 0);
+    setIsolatedSceneId(null);
+    setCursorLineIdx(null);
+  }, [activeChapter?.id, sendPresence]);
 
   // Fullscreen Toggle
   const toggleFullscreen = useCallback(async () => {
@@ -415,108 +525,72 @@ export function App() {
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
+  /* ------------------------------------------------------------------------ */
+  /* Story mutations → local state + coalesced field patch                    */
+  /* ------------------------------------------------------------------------ */
+  const mutateStory = useCallback(
+    (storyId: string, updater: (s: Story) => Story, patch: StoryPatch, options?: { immediate?: boolean }) => {
+      if (!user) return;
+      const now = Date.now();
+      const lastEditedBy = editorStamp();
+      setStories((prev) => {
+        const next = prev.map((s) => (s.id === storyId ? { ...updater(s), updatedAt: now, lastEditedBy } : s));
+        saveLocalStories(next);
+        return next;
+      });
+      enqueueStoryPatch(storyId, { ...patch, updatedAt: now, lastEditedBy }, options);
+    },
+    [user, editorStamp]
+  );
+
   const updateChapterContentById = useCallback(
-    (chapterId: string, content: string, recordLocalHistory = true) => {
-      if (!activeStoryRef.current || !user) return;
-      if (chapterId === activeChapter?.id && collaborationRef.current) {
+    (chapterId: string, content: string) => {
+      const story = activeStoryRef.current;
+      if (!story || !user) return;
+      if (chapterId === activeChapterIdRef.current && collaborationRef.current) {
         collaborationRef.current.setText(content);
         setHistoryTick((t) => t + 1);
         return;
       }
-
-      const prevChapter = activeStoryRef.current.chapters.find((c) => c.id === chapterId);
-      if (recordLocalHistory && prevChapter && prevChapter.content !== content) {
-        const entry = localHistoryRef.current[chapterId] || { undo: [], redo: [] };
-        entry.undo = [...entry.undo.slice(-49), prevChapter.content];
-        entry.redo = [];
-        localHistoryRef.current[chapterId] = entry;
-        setHistoryTick((t) => t + 1);
-      }
-
-      setStories((prev) => {
-        const next = prev.map((s) =>
-          s.id === activeStoryRef.current?.id
-            ? {
-                ...s,
-                updatedAt: Date.now(),
-                lastEditedBy: { uid: user.uid, name: user.displayName, email: user.email },
-                chapters: s.chapters.map((c) =>
-                  c.id === chapterId
-                    ? {
-                        ...c,
-                        content,
-                        updatedAt: Date.now(),
-                        updatedBy: user.displayName || 'Writer',
-                      }
-                    : c
-                ),
-              }
-            : s
-        );
-        saveLocalStories(next);
-        return next;
-      });
-      setDraftDirtyIds((ids) =>
-        activeStoryRef.current && !ids.includes(activeStoryRef.current.id)
-          ? [...ids, activeStoryRef.current.id]
-          : ids
+      // A chapter that isn't open: write the Firestore copy and push the change
+      // through its shared Yjs document so open editors (and the next open) see it.
+      const previous = story.chapters.find((c) => c.id === chapterId);
+      if (!previous || previous.content === content) return;
+      const now = Date.now();
+      mutateStory(
+        story.id,
+        (s) => ({ ...s, chapters: s.chapters.map((c) => (c.id === chapterId ? { ...c, content, updatedAt: now, updatedBy: user.displayName } : c)) }),
+        {
+          [paths.chapterField(chapterId, 'content')]: content,
+          [paths.chapterField(chapterId, 'updatedAt')]: now,
+          [paths.chapterField(chapterId, 'updatedBy')]: user.displayName,
+        }
       );
-      setHasUnsavedChanges(true);
+      void replaceChapterContentRemotely(story.id, chapterId, presenceSessionRef.current, previous.content, content);
     },
-    [activeChapter?.id, user]
+    [user, mutateStory]
   );
 
   const handleUndo = useCallback(() => {
-    if (!activeChapter) return;
-    if (collaborationRef.current) {
-      if (collaborationRef.current.undo()) {
-        setHistoryTick((t) => t + 1);
-        showToast('Undid last edit', 'info');
-      }
-      return;
-    }
-    const entry = localHistoryRef.current[activeChapter.id];
-    if (!entry || entry.undo.length === 0) return;
-    const previous = entry.undo[entry.undo.length - 1];
-    entry.undo = entry.undo.slice(0, -1);
-    entry.redo = [...entry.redo, activeChapter.content];
-    updateChapterContentById(activeChapter.id, previous, false);
-    setHistoryTick((t) => t + 1);
-    showToast('Undid last edit', 'info');
-  }, [activeChapter, showToast, updateChapterContentById]);
+    if (collaborationRef.current?.undo()) setHistoryTick((t) => t + 1);
+  }, []);
 
   const handleRedo = useCallback(() => {
-    if (!activeChapter) return;
-    if (collaborationRef.current) {
-      if (collaborationRef.current.redo()) {
-        setHistoryTick((t) => t + 1);
-        showToast('Redid edit', 'info');
-      }
-      return;
-    }
-    const entry = localHistoryRef.current[activeChapter.id];
-    if (!entry || entry.redo.length === 0) return;
-    const nextContent = entry.redo[entry.redo.length - 1];
-    entry.redo = entry.redo.slice(0, -1);
-    entry.undo = [...entry.undo, activeChapter.content];
-    updateChapterContentById(activeChapter.id, nextContent, false);
-    setHistoryTick((t) => t + 1);
-    showToast('Redid edit', 'info');
-  }, [activeChapter, showToast, updateChapterContentById]);
+    if (collaborationRef.current?.redo()) setHistoryTick((t) => t + 1);
+  }, []);
 
-  const canUndo = Boolean(
-    activeChapter &&
-      (collaborationRef.current
-        ? collaborationRef.current.canUndo()
-        : (localHistoryRef.current[activeChapter.id]?.undo.length || 0) > 0)
-  );
-  const canRedo = Boolean(
-    activeChapter &&
-      (collaborationRef.current
-        ? collaborationRef.current.canRedo()
-        : (localHistoryRef.current[activeChapter.id]?.redo.length || 0) > 0)
-  );
+  const canUndo = Boolean(collaborationRef.current?.canUndo());
+  const canRedo = Boolean(collaborationRef.current?.canRedo());
   void historyTick;
+
+  /** Stable helpers the editor uses to pin its caret paragraph to the shared document. */
+  const anchorApi = useMemo(
+    () => ({
+      encode: (index: number) => collaborationRef.current?.encodeAnchor(index) ?? null,
+      resolve: (encoded: string) => collaborationRef.current?.resolveAnchor(encoded) ?? null,
+    }),
+    []
+  );
 
   const handleJumpToKnot = useCallback(
     (chapterId: string, knotName: string, lineIdx: number) => {
@@ -530,6 +604,62 @@ export function App() {
     [showToast]
   );
 
+  const flashLine = useCallback((lineIdx: number) => {
+    setHighlightedLineIdx(lineIdx);
+    window.setTimeout(() => setHighlightedLineIdx((curr) => (curr === lineIdx ? null : curr)), 2200);
+  }, []);
+
+  /* ------------------------------------------------------------------------ */
+  /* Comments: anchors resolve through Yjs, falling back to the quoted text    */
+  /* ------------------------------------------------------------------------ */
+  const { commentRanges, detachedCommentIds } = useMemo(() => {
+    const ranges: EditorCommentRange[] = [];
+    const detached = new Set<string>();
+    if (!activeStory || !activeChapter) return { commentRanges: ranges, detachedCommentIds: detached };
+    const content = activeChapter.content;
+    const collab = collaborationRef.current;
+    for (const sug of activeStory.suggestions) {
+      if (sug.chapterId !== activeChapter.id || !sug.selectedText) continue;
+      let start: number | null = null;
+      let end: number | null = null;
+      if (collab?.isReady && sug.anchorStart && sug.anchorEnd) {
+        start = collab.resolveAnchor(sug.anchorStart);
+        end = collab.resolveAnchor(sug.anchorEnd);
+        if (start !== null && end !== null && end <= start) {
+          detached.add(sug.id);
+          continue;
+        }
+      }
+      if (start === null || end === null) {
+        const quote = sug.selectedText;
+        const hint = sug.startIndex ?? 0;
+        if (Number.isInteger(sug.startIndex) && Number.isInteger(sug.endIndex) && content.slice(sug.startIndex!, sug.endIndex!) === quote) {
+          start = sug.startIndex!;
+          end = sug.endIndex!;
+        } else {
+          let best = -1;
+          for (let at = content.indexOf(quote); at !== -1; at = content.indexOf(quote, at + 1)) {
+            if (best === -1 || Math.abs(at - hint) < Math.abs(best - hint)) best = at;
+          }
+          if (best === -1) {
+            detached.add(sug.id);
+            continue;
+          }
+          start = best;
+          end = best + quote.length;
+        }
+      }
+      if (sug.status === 'open') ranges.push({ id: sug.id, start, end });
+    }
+    return { commentRanges: ranges, detachedCommentIds: detached };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeStory?.suggestions, activeChapter?.id, activeChapter?.content, collabReadyTick]);
+
+  const openDrawer = useCallback((drawer: RightDrawer) => {
+    setRightDrawer(drawer);
+    if (drawer) setSplitPlaytestOpen(false);
+  }, []);
+
   // Keyboard shortcuts: Alt+Tab/Enter Fullscreen, Ctrl+S Save, Ctrl+K Command Palette, Ctrl+F Find, Ctrl+Z/Shift+Z Undo/Redo, ? Shortcuts
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -538,6 +668,8 @@ export function App() {
         target?.tagName === 'INPUT' ||
         target?.tagName === 'TEXTAREA' ||
         target?.isContentEditable;
+      // The chapter text inputs (paragraph block / raw editor) use the shared Yjs undo history.
+      const inEditor = Boolean(target?.closest?.('[data-doc-input]'));
 
       if (e.altKey && (e.key === 'Tab' || e.key === 'Enter')) {
         e.preventDefault();
@@ -546,9 +678,7 @@ export function App() {
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
-        if (activeStoryRef.current) {
-          handleSaveAndSync('edited');
-        }
+        if (activeStoryRef.current) void handleSaveDraft();
         return;
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -563,8 +693,16 @@ export function App() {
         }
         return;
       }
+      if ((e.ctrlKey || e.metaKey) && e.altKey && e.key.toLowerCase() === 'm') {
+        e.preventDefault();
+        openDrawer('comments');
+        return;
+      }
+      // Undo/redo the shared document only from the editor (or nowhere focused), so
+      // inputs like the comment box keep their native undo.
+      const canHandleHistory = inEditor || !isTyping;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
-        if (!commandPaletteOpen && !settingsOpen && !historyOpen && !flowchartOpen && !playtestOpen) {
+        if (canHandleHistory && !commandPaletteOpen && !settingsOpen && !historyOpen && !flowchartOpen && !playtestOpen) {
           e.preventDefault();
           if (e.shiftKey) {
             handleRedo();
@@ -575,7 +713,7 @@ export function App() {
         return;
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
-        if (!commandPaletteOpen && !settingsOpen && !historyOpen && !flowchartOpen && !playtestOpen) {
+        if (canHandleHistory && !commandPaletteOpen && !settingsOpen && !historyOpen && !flowchartOpen && !playtestOpen) {
           e.preventDefault();
           handleRedo();
         }
@@ -620,69 +758,34 @@ export function App() {
     }
   };
 
-  const handleSaveFirebaseConfig = async (cfg: FirebaseCustomConfig) => {
-    const updated = { ...settings, firebaseConfig: cfg };
-    setSettings(updated);
-    await initFirebase(cfg);
-  };
-
-  // Story & Chapter Mutations
-  const updateStoryInState = (updater: (s: Story) => Story, immediateCloudSync = false) => {
-    if (!activeStory) return;
-    const changedStory = updater(activeStory);
-    const updatedStory = {
-      ...changedStory,
-      updatedAt: Date.now(),
-      lastEditedBy: { uid: user?.uid || changedStory.lastEditedBy.uid, name: user?.displayName || changedStory.lastEditedBy.name, email: user?.email || changedStory.lastEditedBy.email },
+  /** Current story with the open chapter's live text (for publish / versions). */
+  const getLiveStory = (story: Story): Story => {
+    const collab = collaborationRef.current;
+    if (!collab?.isReady || story.id !== activeStoryRef.current?.id) return story;
+    const liveText = collab.getText();
+    return {
+      ...story,
+      chapters: story.chapters.map((c) => (c.id === activeChapterIdRef.current ? { ...c, content: liveText } : c)),
     };
-    setStories((prev) => {
-      const next = prev.map((s) => (s.id === activeStory.id ? updatedStory : s));
-      saveLocalStories(next);
-      return next;
-    });
-    setHasUnsavedChanges(true);
-    setCloudSaveStates((states) => { const next = { ...states }; delete next[updatedStory.id]; return next; });
-    setDraftDirtyIds((ids) => ids.includes(updatedStory.id) ? ids : [...ids, updatedStory.id]);
-    if (user && immediateCloudSync) {
-      setCloudSaveStates((states) => ({ ...states, [updatedStory.id]: 'saving' }));
-      void syncStoryToCloud(updatedStory).then(() => {
-        if (activeStoryRef.current?.id === updatedStory.id && activeStoryRef.current.updatedAt === updatedStory.updatedAt) {
-          setCloudSaveStates((states) => { const next = { ...states }; delete next[updatedStory.id]; return next; });
-          setHasUnsavedChanges(false);
-          setDraftDirtyIds((ids) => ids.filter((id) => id !== updatedStory.id));
-        } else {
-          setCloudSaveStates((states) => { const next = { ...states }; delete next[updatedStory.id]; return next; });
-        }
-      }).catch((error) => {
-        console.error('Story sync failed:', error);
-        setCloudSaveStates((states) => ({ ...states, [updatedStory.id]: 'error' }));
-      });
-    }
   };
 
   const handleSaveDraft = async () => {
     if (!activeStory || !user) return;
-    const storyToSave = activeStory;
-    const storyId = storyToSave.id;
-    setCloudSaveStates((states) => ({ ...states, [storyId]: 'saving' }));
+    flushContentAutosave();
     try {
-      await syncStoryToCloud(storyToSave);
-      setCloudSaveStates((states) => { const next = { ...states }; delete next[storyId]; return next; });
-      setHasUnsavedChanges(false);
-      setDraftDirtyIds((current) => current.filter((id) => id !== storyId));
-      showToast(`“${storyToSave.title}” draft saved to Firebase. Nothing was published.`);
+      await flushStory(activeStory.id);
+      showToast(`“${activeStory.title}” is saved. Nothing was published.`);
     } catch (error) {
-      setCloudSaveStates((states) => ({ ...states, [storyId]: 'error' }));
-      showToast(`Draft remains on this device. Firebase save failed: ${error instanceof Error ? error.message : 'network error'}`, 'warning');
+      showToast(`Saved on this device; cloud save will retry. (${error instanceof Error ? error.message : 'network error'})`, 'warning');
     }
   };
 
   const handleCreateStory = async (title?: string, color?: StoryAccentColor) => {
     if (!user) return;
     const now = Date.now();
-    const newChapId = `chap_${now}`;
+    const newChapId = `chap_${now.toString(36)}`;
     const newStory: Story = {
-      id: `story_${now}`,
+      id: `story_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
       title: title?.trim() || 'Untitled Story',
       synopsis: '',
       accentColor: color || 'default',
@@ -691,6 +794,7 @@ export function App() {
       updatedAt: now,
       lastEditedBy: { uid: user.uid, name: user.displayName, email: user.email },
       revision: 1,
+      notes: '',
       chapters: [
         {
           id: newChapId,
@@ -712,19 +816,24 @@ The story continues.
       suggestions: [],
     };
 
-    const nextStories = [newStory, ...stories];
-    setStories(nextStories);
-    saveLocalStories(nextStories);
+    setStories((prev) => {
+      const next = [newStory, ...prev];
+      saveLocalStories(next);
+      return next;
+    });
     setOpenTabIds((prev) => [newStory.id, ...prev]);
     setActiveStoryId(newStory.id);
     setActiveChapterId(newChapId);
-    setHasUnsavedChanges(false);
 
-    await syncStoryToCloud(newStory);
-    await createStoryVersionSnapshot(newStory, user, 'Created & published new story');
+    try {
+      await syncStoryToCloud(newStory);
+    } catch (error) {
+      showToast(`Story created on this device; cloud save failed (${error instanceof Error ? error.message : 'network error'}).`, 'warning');
+      return;
+    }
 
     if (settings.discordWebhookUrl && settings.notifyOnUpload) {
-      await sendDiscordStoryNotification({
+      void sendDiscordStoryNotification({
         webhookUrl: settings.discordWebhookUrl,
         action: 'uploaded',
         userName: user.displayName,
@@ -735,7 +844,7 @@ The story continues.
         revision: 1,
       });
     }
-    showToast('New story tab created & published!');
+    showToast('New story created and shared with your workspace!');
   };
 
   const handleDeleteStory = (storyId: string) => {
@@ -759,10 +868,16 @@ The story continues.
       const nextActive = nextStories.find((s) => s.id === nextActiveId);
       setActiveChapterId(nextActive?.chapters[0]?.id || '');
     }
-
-    await deleteStoryFromCloud(storyId);
     setStoryToDelete(null);
-    showToast(`Deleted "${target.title}"`, 'info');
+
+    try {
+      await deleteStoryFromCloud(storyId);
+      void deleteChapterCollaboration(storyId);
+      void deleteStoryVersions(user?.discordServerId, storyId);
+      showToast(`Deleted "${target.title}"`, 'info');
+    } catch (error) {
+      showToast(`Could not delete from the cloud: ${error instanceof Error ? error.message : 'network error'}`, 'error');
+    }
   };
 
   const handleConfirmAnnounceSuggestions = async () => {
@@ -804,6 +919,8 @@ The story continues.
     if (target && target.chapters.length > 0) {
       setActiveChapterId(target.chapters[0].id);
     }
+    setCommentDraft(null);
+    setFocusedSuggestionId(null);
   };
 
   const handleCloseTab = (storyId: string, e: React.MouseEvent) => {
@@ -819,35 +936,19 @@ The story continues.
     if (!activeStory || !user) return;
     setIsSaving(true);
     try {
-      const now = Date.now();
-      const updatedStory: Story = {
-        ...activeStory,
-        updatedAt: now,
-        revision: activeStory.revision + 1,
-        lastEditedBy: {
-          uid: user.uid,
-          name: user.displayName,
-          email: user.email,
-        },
-      };
+      flushContentAutosave();
+      const liveStory = getLiveStory(activeStory);
+      const nextRevision = activeStory.revision + 1;
+      mutateStory(activeStory.id, (s) => ({ ...s, revision: nextRevision }), { revision: nextRevision }, { immediate: true });
+      await flushStory(activeStory.id);
+      const updatedStory: Story = { ...liveStory, revision: nextRevision, updatedAt: Date.now(), lastEditedBy: editorStamp() };
 
-      setStories((prev) => {
-        const next = prev.map((s) => (s.id === updatedStory.id ? updatedStory : s));
-        saveLocalStories(next);
-        return next;
-      });
-
-      await syncStoryToCloud(updatedStory);
-      setCloudSaveStates((states) => { const next = { ...states }; delete next[updatedStory.id]; return next; });
-      setDraftDirtyIds((ids) => ids.filter((id) => id !== updatedStory.id));
       const updatedVersions = await createStoryVersionSnapshot(
         updatedStory,
         user,
-        `${action === 'uploaded' ? 'Published' : 'Updated'} (${activeChapter?.title || 'Story'
-        })`
+        `${action === 'uploaded' ? 'Published' : 'Updated'} (${activeChapter?.title || 'Story'})`
       );
       setVersions(updatedVersions);
-      setHasUnsavedChanges(false);
 
       const totalWords = updatedStory.chapters.reduce(
         (acc, ch) => acc + ch.content.trim().split(/\s+/).filter(Boolean).length,
@@ -900,45 +1001,50 @@ The story continues.
       } else {
         showToast(`Published revision v${updatedStory.revision}`, 'success');
       }
+    } catch (error) {
+      showToast(`Publish failed: ${error instanceof Error ? error.message : 'network error'}`, 'error');
     } finally {
       setIsSaving(false);
     }
   };
 
   // Chapter actions
-  const handleAddChapter = () => {
+  const addChapter = (content: string) => {
     if (!activeStory || !user) return;
+    const now = Date.now();
     const newChap: Chapter = {
-      id: `chap_${Date.now()}`,
+      id: `chap_${now.toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
       title: `Chapter ${activeStory.chapters.length + 1}`,
       order: activeStory.chapters.length,
-      updatedAt: Date.now(),
+      updatedAt: now,
       updatedBy: user.displayName,
-      content: `=== start ===
-Continue your story...
--> END`,
+      content,
     };
-    updateStoryInState((s) => ({
-      ...s,
-      chapters: [...s.chapters, newChap],
-    }));
+    mutateStory(activeStory.id, (s) => ({ ...s, chapters: [...s.chapters, newChap] }), { [paths.chapter(newChap.id)]: newChap }, { immediate: true });
     setActiveChapterId(newChap.id);
   };
 
+  const handleAddChapter = () => addChapter(`=== start ===
+Continue your story...
+-> END`);
+
   const handleRenameChapter = (chapId: string, newTitle: string) => {
-    updateStoryInState((s) => ({
-      ...s,
-      chapters: s.chapters.map((c) => (c.id === chapId ? { ...c, title: newTitle } : c)),
-    }));
+    if (!activeStory) return;
+    mutateStory(
+      activeStory.id,
+      (s) => ({ ...s, chapters: s.chapters.map((c) => (c.id === chapId ? { ...c, title: newTitle } : c)) }),
+      { [paths.chapterField(chapId, 'title')]: newTitle }
+    );
   };
 
   const handleDeleteChapter = (chapId: string) => {
     if (!activeStory || activeStory.chapters.length <= 1) return;
     const filtered = activeStory.chapters.filter((c) => c.id !== chapId);
-    updateStoryInState((s) => ({ ...s, chapters: filtered }));
-    if (activeChapterId === chapId) {
+    if (activeChapterId === chapId || activeChapter?.id === chapId) {
       setActiveChapterId(filtered[0].id);
     }
+    mutateStory(activeStory.id, (s) => ({ ...s, chapters: s.chapters.filter((c) => c.id !== chapId) }), { [paths.chapter(chapId)]: DELETE }, { immediate: true });
+    void deleteChapterCollaboration(activeStory.id, chapId);
   };
 
   const handleMoveChapter = (chapId: string, direction: 'up' | 'down') => {
@@ -950,41 +1056,111 @@ Continue your story...
     const copy = [...activeStory.chapters];
     const [removed] = copy.splice(idx, 1);
     copy.splice(targetIdx, 0, removed);
-    updateStoryInState((s) => ({ ...s, chapters: copy }));
+    const reordered = copy.map((c, order) => ({ ...c, order }));
+    const patch: StoryPatch = {};
+    reordered.forEach((c) => {
+      if (activeStory.chapters.find((orig) => orig.id === c.id)?.order !== c.order) patch[paths.chapterField(c.id, 'order')] = c.order;
+    });
+    mutateStory(
+      activeStory.id,
+      (s) => ({ ...s, chapters: s.chapters.map((c) => ({ ...c, order: reordered.find((r) => r.id === c.id)?.order ?? c.order })).sort((a, b) => a.order - b.order) }),
+      patch
+    );
   };
 
-  // Characters & Suggestions
+  // Characters & Story Bible
   const handleAddCharacter = (char: CharacterProfile) => {
-    updateStoryInState((s) => ({ ...s, characters: [char, ...s.characters] }), true);
+    if (!activeStory) return;
+    mutateStory(activeStory.id, (s) => ({ ...s, characters: [char, ...s.characters] }), { [paths.character(char.id)]: char }, { immediate: true });
+  };
+
+  const handleUpdateCharacter = (char: CharacterProfile) => {
+    if (!activeStory) return;
+    mutateStory(activeStory.id, (s) => ({ ...s, characters: s.characters.map((c) => (c.id === char.id ? char : c)) }), { [paths.character(char.id)]: char }, { immediate: true });
   };
 
   const handleDeleteCharacter = (id: string) => {
-    updateStoryInState((s) => ({
-      ...s,
-      characters: s.characters.filter((c) => c.id !== id),
-    }), true);
+    if (!activeStory) return;
+    mutateStory(activeStory.id, (s) => ({ ...s, characters: s.characters.filter((c) => c.id !== id) }), { [paths.character(id)]: DELETE }, { immediate: true });
   };
 
+  const handleUpdateNotes = (notes: string) => {
+    if (!activeStory) return;
+    mutateStory(activeStory.id, (s) => ({ ...s, notes }), { notes });
+  };
+
+  // Comments (suggestions)
   const handleAddSuggestion = (sug: StorySuggestion) => {
-    updateStoryInState((s) => ({ ...s, suggestions: [sug, ...s.suggestions] }), true);
+    if (!activeStory) return;
+    const collab = collaborationRef.current;
+    let enriched = sug;
+    if (
+      collab?.isReady &&
+      sug.chapterId === activeChapterIdRef.current &&
+      Number.isInteger(sug.startIndex) &&
+      Number.isInteger(sug.endIndex) &&
+      sug.endIndex! > sug.startIndex!
+    ) {
+      enriched = {
+        ...sug,
+        anchorStart: collab.encodeAnchor(sug.startIndex!, 0) ?? undefined,
+        anchorEnd: collab.encodeAnchor(sug.endIndex!, -1) ?? undefined,
+      };
+    }
+    mutateStory(activeStory.id, (s) => ({ ...s, suggestions: [enriched, ...s.suggestions] }), { [paths.suggestion(enriched.id)]: enriched }, { immediate: true });
+    setFocusedSuggestionId(enriched.id);
+  };
+
+  const handleReplyToSuggestion = (id: string, reply: CommentReply) => {
+    if (!activeStory) return;
+    mutateStory(
+      activeStory.id,
+      (s) => ({ ...s, suggestions: s.suggestions.map((sug) => (sug.id === id ? { ...sug, replies: [...(sug.replies || []), reply] } : sug)) }),
+      { [paths.suggestionField(id, 'replies')]: appendToArray(reply) },
+      { immediate: true }
+    );
   };
 
   const handleToggleSuggestion = (id: string) => {
-    updateStoryInState((s) => ({
-      ...s,
-      suggestions: s.suggestions.map((sug) =>
-        sug.id === id
-          ? { ...sug, status: sug.status === 'open' ? 'resolved' : 'open' }
-          : sug
-      ),
-    }), true);
+    if (!activeStory || !user) return;
+    const current = activeStory.suggestions.find((s) => s.id === id);
+    if (!current) return;
+    const nextStatus = current.status === 'open' ? 'resolved' : 'open';
+    const resolvedBy = nextStatus === 'resolved' ? user.displayName : DELETE;
+    const resolvedAt = nextStatus === 'resolved' ? Date.now() : DELETE;
+    mutateStory(
+      activeStory.id,
+      (s) => ({
+        ...s,
+        suggestions: s.suggestions.map((sug) =>
+          sug.id === id
+            ? { ...sug, status: nextStatus, resolvedBy: nextStatus === 'resolved' ? user.displayName : undefined, resolvedAt: nextStatus === 'resolved' ? Date.now() : undefined }
+            : sug
+        ),
+      }),
+      {
+        [paths.suggestionField(id, 'status')]: nextStatus,
+        [paths.suggestionField(id, 'resolvedBy')]: resolvedBy,
+        [paths.suggestionField(id, 'resolvedAt')]: resolvedAt,
+      },
+      { immediate: true }
+    );
+    if (nextStatus === 'resolved' && focusedSuggestionId === id) setFocusedSuggestionId(null);
   };
 
   const handleDeleteSuggestion = (id: string) => {
-    updateStoryInState((s) => ({
-      ...s,
-      suggestions: s.suggestions.filter((sug) => sug.id !== id),
-    }), true);
+    if (!activeStory) return;
+    mutateStory(activeStory.id, (s) => ({ ...s, suggestions: s.suggestions.filter((sug) => sug.id !== id) }), { [paths.suggestion(id)]: DELETE }, { immediate: true });
+  };
+
+  const handleJumpToComment = (sug: StorySuggestion) => {
+    if (sug.chapterId && sug.chapterId !== activeChapter?.id && activeStory?.chapters.some((c) => c.id === sug.chapterId)) {
+      setActiveChapterId(sug.chapterId);
+    }
+    setViewMode('sheet');
+    setIsolatedSceneId(null);
+    setFocusedSuggestionId(null);
+    window.setTimeout(() => setFocusedSuggestionId(sug.id), 30);
   };
 
   // Open 7-Day Version History
@@ -997,42 +1173,68 @@ Continue your story...
 
   const handleRollbackVersion = async (version: StoryVersion) => {
     if (!activeStory || !user) return;
+    flushContentAutosave();
+    const current = getLiveStory(activeStory);
+    const restoredChapters: Chapter[] = structuredClone(version.chapters);
+    const restoredCharacters: CharacterProfile[] = structuredClone(version.characters || activeStory.characters);
+    const restoredSuggestions: StorySuggestion[] = structuredClone(version.suggestions || []);
+    const nextRevision = activeStory.revision + 1;
     const rolledStory: Story = {
       ...activeStory,
       title: version.title,
       synopsis: version.synopsis,
-      chapters: JSON.parse(JSON.stringify(version.chapters)),
-      characters: JSON.parse(JSON.stringify(version.characters || activeStory.characters)),
-      suggestions: JSON.parse(JSON.stringify(version.suggestions || [])),
-      updatedAt: Date.now(),
-      revision: activeStory.revision + 1,
-      lastEditedBy: {
-        uid: user.uid,
-        name: user.displayName,
-        email: user.email,
-      },
+      chapters: restoredChapters,
+      characters: restoredCharacters,
+      suggestions: restoredSuggestions,
+      revision: nextRevision,
     };
-    setStories((prev) => {
-      const next = prev.map((s) => (s.id === rolledStory.id ? rolledStory : s));
-      saveLocalStories(next);
-      return next;
-    });
-    setActiveChapterId(rolledStory.chapters[0]?.id || '');
-    setHasUnsavedChanges(false);
 
-    await syncStoryToCloud(rolledStory);
-    await createStoryVersionSnapshot(
-      rolledStory,
-      user,
-      `Rolled back to ${new Date(version.timestamp).toLocaleString()}`
+    mutateStory(
+      activeStory.id,
+      () => rolledStory,
+      {
+        title: version.title,
+        synopsis: version.synopsis,
+        revision: nextRevision,
+        chapterMap: Object.fromEntries(restoredChapters.map((c) => [c.id, c])),
+        characterMap: Object.fromEntries(restoredCharacters.map((c) => [c.id, c])),
+        suggestionMap: Object.fromEntries(restoredSuggestions.map((s) => [s.id, s])),
+      },
+      { immediate: true }
     );
+
+    // Push restored text through each chapter's live document so every open editor updates.
+    const nextActiveId = restoredChapters.some((c) => c.id === activeChapterIdRef.current)
+      ? activeChapterIdRef.current
+      : restoredChapters[0]?.id || '';
+    for (const chapter of restoredChapters) {
+      const before = current.chapters.find((c) => c.id === chapter.id)?.content;
+      if (before === chapter.content) continue;
+      if (chapter.id === activeChapterIdRef.current && collaborationRef.current) {
+        collaborationRef.current.setText(chapter.content);
+      } else if (before !== undefined) {
+        void replaceChapterContentRemotely(activeStory.id, chapter.id, presenceSessionRef.current, before, chapter.content);
+      }
+    }
+    current.chapters
+      .filter((c) => !restoredChapters.some((r) => r.id === c.id))
+      .forEach((c) => void deleteChapterCollaboration(activeStory.id, c.id));
+    setActiveChapterId(nextActiveId);
+
+    try {
+      await flushStory(activeStory.id);
+      await createStoryVersionSnapshot(rolledStory, user, `Rolled back to ${new Date(version.timestamp).toLocaleString()}`);
+    } catch (error) {
+      showToast(`Rollback saved locally; cloud sync will retry (${error instanceof Error ? error.message : 'network error'}).`, 'warning');
+      return;
+    }
 
     const customWebhook = settings.discordWebhookUrl?.trim();
     const envWebhook = import.meta.env.VITE_GARLEA_WEBHOOK_URL?.trim();
     const rollbackWebhook = customWebhook || envWebhook;
 
     if (rollbackWebhook) {
-      await sendDiscordStoryNotification({
+      void sendDiscordStoryNotification({
         webhookUrl: rollbackWebhook,
         action: 'rolled_back',
         userName: user.displayName || 'Writer',
@@ -1045,40 +1247,80 @@ Continue your story...
     showToast('Story rolled back to selected snapshot!');
   };
 
-  // Accept Remote Firebase Sync
-  const handleSyncRemoteStory = (remote: Story) => {
-    setStories((prev) => {
-      const next = prev.map((s) => (s.id === remote.id ? remote : s));
-      saveLocalStories(next);
-      return next;
-    });
-    setActiveChapterId(remote.chapters[0]?.id || '');
-    setRemoteConflictStory(null);
-    setHasUnsavedChanges(false);
-    showToast(`Synced latest changes from ${remote.lastEditedBy?.name || 'Firebase'}!`);
-  };
-
   const handleChangeStoryAccent = (accent: StoryAccentColor) => {
-    updateStoryInState((s) => ({ ...s, accentColor: accent }));
+    if (!activeStory) return;
+    mutateStory(activeStory.id, (s) => ({ ...s, accentColor: accent }), { accentColor: accent });
   };
 
   const handleUpdateStoryMetaAndColor = (storyId: string, title: string, color: StoryAccentColor) => {
-    if (!user) return;
-    setStories((prev) => {
-      const next = prev.map((s) => s.id === storyId ? {
-        ...s,
-        title,
-        accentColor: color,
-        updatedAt: Date.now(),
-        lastEditedBy: { uid: user.uid, name: user.displayName, email: user.email },
-      } : s);
-      saveLocalStories(next);
-      return next;
-    });
-    setDraftDirtyIds((ids) => ids.includes(storyId) ? ids : [...ids, storyId]);
-    setCloudSaveStates((states) => { const next = { ...states }; delete next[storyId]; return next; });
-    setHasUnsavedChanges(true);
+    mutateStory(storyId, (s) => ({ ...s, title, accentColor: color }), { title, accentColor: color }, { immediate: true });
     showToast('Story updated!', 'success');
+  };
+
+  // Scenes (operate on the open chapter's live text)
+  const chapterScenes = useMemo(
+    () => (activeChapter ? parseChapterScenes(activeChapter.content) : []),
+    [activeChapter?.content] // eslint-disable-line react-hooks/exhaustive-deps
+  );
+  const activeSceneId = useMemo(() => {
+    if (cursorLineIdx === null) return null;
+    return chapterScenes.find((s) => cursorLineIdx >= s.startLineIdx && cursorLineIdx <= s.endLineIdx)?.id ?? null;
+  }, [chapterScenes, cursorLineIdx]);
+
+  /** One entry per person (a user may have several tabs open); prefer the session in this chapter. */
+  const otherCollaborators = useMemo(() => {
+    const byUid = new Map<string, CollaboratorPresence>();
+    collaborators.forEach((person) => {
+      if (person.uid === user?.uid) return;
+      const existing = byUid.get(person.uid);
+      if (!existing || (person.chapterId === activeChapter?.id && existing.chapterId !== activeChapter?.id) || person.updatedAt > existing.updatedAt) {
+        byUid.set(person.uid, person);
+      }
+    });
+    return [...byUid.values()];
+  }, [collaborators, user?.uid, activeChapter?.id]);
+
+  const sceneHandlers = {
+    jump: (scene: ChapterSceneBlock) => {
+      if (isolatedSceneId) setIsolatedSceneId(scene.id);
+      setViewMode('sheet');
+      flashLine(scene.startLineIdx);
+      if (window.innerWidth < 768) setRightDrawer(null);
+    },
+    reorder: (from: number, to: number) => {
+      if (!activeChapter) return;
+      const reordered = reorderScenesInText(activeChapter.content, from, to);
+      if (reordered !== activeChapter.content) {
+        updateChapterContentById(activeChapter.id, reordered);
+        showToast('Reordered scenes', 'info');
+      }
+    },
+    add: (name: string) => {
+      if (!activeChapter) return;
+      const unique = uniqueSceneName(activeChapter.content, name);
+      const { text, headerLineIdx } = appendScene(activeChapter.content, unique);
+      updateChapterContentById(activeChapter.id, text);
+      setIsolatedSceneId(null);
+      window.setTimeout(() => flashLine(headerLineIdx), 50);
+      showToast(`Added === ${unique} ===`, 'success');
+    },
+    rename: (scene: ChapterSceneBlock, newName: string) => {
+      if (!activeChapter) return;
+      if (chapterScenes.some((s) => s.name === newName)) {
+        showToast(`A scene named "${newName}" already exists in this chapter.`, 'warning');
+        return;
+      }
+      updateChapterContentById(activeChapter.id, renameSceneInText(activeChapter.content, scene.name, newName));
+      if (isolatedSceneId === scene.id) setIsolatedSceneId(`${newName}_${scene.startLineIdx}`);
+      showToast(`Renamed to "${newName}" and updated its diverts`, 'success');
+    },
+    remove: (sceneIndex: number) => {
+      if (!activeChapter) return;
+      const target = chapterScenes[sceneIndex];
+      updateChapterContentById(activeChapter.id, removeSceneFromText(activeChapter.content, sceneIndex));
+      if (target && isolatedSceneId === target.id) setIsolatedSceneId(null);
+      showToast(`Deleted scene "${target?.title || ''}"`, 'info');
+    },
   };
 
   // Gate: Intro -> Discord SSO Single Login
@@ -1209,8 +1451,7 @@ Continue your story...
                   <button
                     onClick={() => {
                       setSplitPlaytestOpen((prev) => !prev);
-                      setCharactersOpen(false);
-                      setSuggestionsOpen(false);
+                      setRightDrawer(null);
                       setPreviewDropdownOpen(false);
                     }}
                     className="w-full text-left px-4 py-2 text-xs font-semibold hover:bg-black/5 dark:hover:bg-white/10 flex items-center gap-2.5 transition-colors"
@@ -1277,29 +1518,40 @@ Continue your story...
 
           {/* Right: Collaborators | History | Theme | Search | Sprint | Settings | Fullscreen | Save | Publish */}
           <div className="flex items-center gap-1.5 flex-shrink-0">
-            {activeStory && collaborators.filter((person) => person.uid !== user?.uid).length > 0 && (
-              <div className="flex items-center" title="Collaborators currently in this story">
-                {collaborators
-                  .filter((person) => person.uid !== user?.uid)
+            {activeStory && otherCollaborators.length > 0 && (
+              <div className="flex items-center" aria-label={`${otherCollaborators.length} collaborator${otherCollaborators.length === 1 ? '' : 's'} online`}>
+                {otherCollaborators
                   .slice(0, 4)
-                  .map((person) => (
-                    <div
-                      key={person.sessionId}
-                      className="-ml-1 first:ml-0 w-7 h-7 rounded-full border-2 border-white dark:border-[#202124] bg-violet-100 dark:bg-violet-950 text-violet-700 dark:text-violet-300 flex items-center justify-center text-[10px] font-bold"
-                      title={`${person.name} is editing`}
-                    >
-                      {person.photoURL ? (
-                        <img
-                          src={person.photoURL}
-                          alt=""
-                          className="w-full h-full rounded-full object-cover"
-                          referrerPolicy="no-referrer"
-                        />
-                      ) : (
-                        person.name.charAt(0).toUpperCase()
-                      )}
-                    </div>
-                  ))}
+                  .map((person) => {
+                    const chapterTitle = activeStory.chapters.find((c) => c.id === person.chapterId)?.title || 'another chapter';
+                    const sameChapter = person.chapterId === activeChapter?.id;
+                    return (
+                      <button
+                        type="button"
+                        key={person.uid}
+                        onClick={() => {
+                          if (!sameChapter && activeStory.chapters.some((c) => c.id === person.chapterId)) {
+                            setActiveChapterId(person.chapterId);
+                            showToast(`Following ${person.name} to ${chapterTitle}`, 'info');
+                          }
+                        }}
+                        className={`-ml-1.5 first:ml-0 w-7 h-7 rounded-full border-2 bg-[var(--bg-surface)] text-white flex items-center justify-center text-[10px] font-bold transition-transform hover:scale-110 hover:z-10 ${sameChapter ? '' : 'opacity-60'}`}
+                        style={{ borderColor: collaboratorColor(person.uid), backgroundColor: person.photoURL ? undefined : collaboratorColor(person.uid) }}
+                        title={`${person.name} · ${sameChapter ? (person.isEditing ? 'typing here' : 'in this chapter') : `in ${chapterTitle} (click to follow)`}`}
+                      >
+                        {person.photoURL ? (
+                          <img src={person.photoURL} alt="" className="w-full h-full rounded-full object-cover" referrerPolicy="no-referrer" />
+                        ) : (
+                          person.name.charAt(0).toUpperCase()
+                        )}
+                      </button>
+                    );
+                  })}
+                {otherCollaborators.length > 4 && (
+                  <span className="-ml-1.5 w-7 h-7 rounded-full border-2 border-[var(--bg-surface)] bg-black/10 dark:bg-white/15 text-[10px] font-bold flex items-center justify-center">
+                    +{otherCollaborators.length - 4}
+                  </span>
+                )}
               </div>
             )}
 
@@ -1434,36 +1686,39 @@ Continue your story...
             </button>
             </div>
 
-            {/* Primary Save & Publish Actions */}
+            {/* Save status: everything autosaves; the button forces an immediate sync. */}
             {activeStory && (
               <button
                 type="button"
                 onClick={handleSaveDraft}
-                disabled={activeIsSaving}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-[var(--border-subtle)] hover:border-violet-400 text-xs font-semibold disabled:opacity-50 whitespace-nowrap transition-colors"
+                disabled={activeSaveStatus === 'saving'}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-xs font-semibold whitespace-nowrap transition-colors ${
+                  activeSaveStatus === 'error' ? 'border-rose-400 text-rose-600 dark:text-rose-400' : 'border-[var(--border-subtle)] hover:border-violet-400'
+                }`}
                 title={
-                  activeIsSaving
-                    ? 'Saving...'
-                    : activeSaveFailed
-                    ? 'Cloud save failed — click to retry'
-                    : activeDraftDirty
-                    ? 'Draft on this device — click to save to cloud'
-                    : `Saved "${activeStory.title}"`
+                  activeSaveStatus === 'saving'
+                    ? 'Syncing to the cloud…'
+                    : activeSaveStatus === 'error'
+                    ? 'Cloud save failed — changes are kept on this device. Click to retry.'
+                    : activeSaveStatus === 'pending'
+                    ? 'Unsynced changes — autosaving shortly (click or Ctrl+S to save now)'
+                    : 'All changes saved to the cloud'
                 }
+                aria-live="polite"
               >
-                <span
-                  className={`w-1.5 h-1.5 rounded-full ${
-                    activeIsSaving
-                      ? 'bg-amber-400 animate-pulse'
-                      : activeSaveFailed
-                      ? 'bg-rose-500'
-                      : activeDraftDirty
-                      ? 'bg-amber-500'
-                      : 'bg-emerald-500'
-                  }`}
-                />
-                <Save className="w-3 h-3" />
-                <span>Save</span>
+                {activeSaveStatus === 'saving' ? (
+                  <Loader2 className="w-3 h-3 animate-spin text-amber-500" />
+                ) : (
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      activeSaveStatus === 'error' ? 'bg-rose-500' : activeSaveStatus === 'pending' ? 'bg-amber-500' : 'bg-emerald-500'
+                    }`}
+                  />
+                )}
+                <span className="hidden sm:inline">
+                  {activeSaveStatus === 'saving' ? 'Saving' : activeSaveStatus === 'error' ? 'Retry' : activeSaveStatus === 'pending' ? 'Save' : 'Saved'}
+                </span>
+                <Save className="w-3 h-3 sm:hidden" />
               </button>
             )}
             {activeStory && (
@@ -1484,7 +1739,7 @@ Continue your story...
         {activeStory && activeChapter ? (
           <div className="flex-1 flex overflow-hidden relative">
             {/* Left/Center Editor Column (Story Editor Canvas + Bottom Horizontal Chapters Dock) */}
-            <div className="flex-1 flex flex-col h-full overflow-hidden relative">
+            <div className="flex-1 flex flex-col h-full overflow-hidden relative min-w-0">
               <div className="flex-1 flex overflow-hidden relative">
                 <StoryEditor
                   story={activeStory}
@@ -1492,12 +1747,11 @@ Continue your story...
                   settings={settings}
                   isFullscreen={isFullscreen}
                   isSaving={isSaving}
-                  hasUnsavedChanges={activeDraftDirty}
+                  hasUnsavedChanges={activeSaveStatus !== 'saved'}
                   viewMode={viewMode}
-                  charactersOpen={charactersOpen}
                   onToggleFullscreen={toggleFullscreen}
                   onUpdateStoryMeta={(title, synopsis) =>
-                    updateStoryInState((s) => ({ ...s, title, synopsis }))
+                    mutateStory(activeStory.id, (s) => ({ ...s, title, synopsis }), { title, synopsis })
                   }
                   onUpdateChapterContent={(content) => {
                     updateChapterContentById(activeChapter.id, content);
@@ -1508,49 +1762,61 @@ Continue your story...
                   canRedo={canRedo}
                   chapters={activeStory.chapters}
                   onSelectChapter={(chapterId) => setActiveChapterId(chapterId)}
-                  onUpdateChapterById={(chapterId, content) =>
-                    updateChapterContentById(chapterId, content)
-                  }
+                  onUpdateChapterById={(chapterId, content) => updateChapterContentById(chapterId, content)}
                   findOpen={findOpen}
                   onOpenFind={() => setFindOpen(true)}
                   onCloseFind={() => setFindOpen(false)}
                   highlightedLineIdx={highlightedLineIdx}
                   onCursorChange={(offset, lineIdx) => {
-                    presenceCursorRef.current = offset;
-                    if (typeof lineIdx === 'number') {
-                      presenceLineIdxRef.current = lineIdx;
-                    }
-                    syncPresence(true);
+                    if (typeof lineIdx === 'number') setCursorLineIdx(lineIdx);
+                    sendPresence({ cursorOffset: offset, ...(typeof lineIdx === 'number' ? { activeLineIdx: lineIdx } : {}) }, 150);
                   }}
                   onPointerChange={(x, y, visible = true) => {
-                    presencePointerRef.current = { x, y, visible };
-                    syncPresence(false);
+                    sendPresence({ pointerX: x, pointerY: y, pointerVisible: visible }, 100);
                   }}
                   onEditingChange={(editing) => {
-                    presenceEditingRef.current = editing;
-                    syncPresence(true);
+                    sendPresence({ isEditing: editing }, 150);
                   }}
                   collaborators={collaborators}
                   currentUserId={user.uid}
-                  onOpenCharacters={() => {
-                    setCharactersOpen(true);
-                    setSuggestionsOpen(false);
-                  }}
+                  onOpenCharacters={() => openDrawer('characters')}
                   onOpenSuggestions={(quote, lineIdx, startIndex, endIndex) => {
-                    if (quote) {
-                      setActiveSuggestionQuote(quote);
-                    }
-                    setActiveSuggestionLineIdx(lineIdx);
-                    setActiveSuggestionRange(Number.isInteger(startIndex) && Number.isInteger(endIndex) ? { start: startIndex!, end: endIndex! } : null);
-                    setSuggestionsOpen(true);
-                    setCharactersOpen(false);
+                    setCommentDraft(
+                      quote
+                        ? {
+                            quote,
+                            chapterId: activeChapter.id,
+                            lineIdx,
+                            start: Number.isInteger(startIndex) ? startIndex : undefined,
+                            end: Number.isInteger(endIndex) ? endIndex : undefined,
+                          }
+                        : null
+                    );
+                    setFocusedSuggestionId(null);
+                    openDrawer('comments');
                   }}
                   onFocusSuggestion={(id) => {
                     setFocusedSuggestionId(id);
-                    setSuggestionsOpen(true);
-                    setCharactersOpen(false);
+                    openDrawer('comments');
                   }}
                   onToast={showToast}
+                  comments={commentRanges}
+                  draftCommentRange={
+                    rightDrawer === 'comments' &&
+                    commentDraft?.chapterId === activeChapter.id &&
+                    commentDraft.start !== undefined &&
+                    commentDraft.end !== undefined
+                      ? { start: commentDraft.start, end: commentDraft.end }
+                      : null
+                  }
+                  focusedCommentId={rightDrawer === 'comments' ? focusedSuggestionId : null}
+                  onCommentClick={(id) => {
+                    setFocusedSuggestionId(id);
+                    openDrawer('comments');
+                  }}
+                  anchorApi={anchorApi}
+                  isolatedSceneId={isolatedSceneId}
+                  onIsolatedSceneChange={setIsolatedSceneId}
                 />
               </div>
 
@@ -1573,47 +1839,75 @@ Continue your story...
               chapter={activeChapter}
             />
 
-            <CharactersDrawer
-              isOpen={charactersOpen}
-              isAnyDrawerOpen={charactersOpen || suggestionsOpen}
-              onClose={() => setCharactersOpen(false)}
-              onOpen={() => {
-                setCharactersOpen(true);
-                setSuggestionsOpen(false);
-              }}
-              characters={activeStory.characters}
-              currentUserName={user.displayName || 'Writer'}
-              onAddCharacter={handleAddCharacter}
-              onDeleteCharacter={handleDeleteCharacter}
-            />
+            {rightDrawer === 'scenes' && (
+              <ScenesDrawer
+                chapterTitle={activeChapter.title}
+                scenes={chapterScenes}
+                activeSceneId={activeSceneId}
+                isolatedSceneId={isolatedSceneId}
+                onClose={() => setRightDrawer(null)}
+                onJumpToScene={sceneHandlers.jump}
+                onToggleIsolateScene={(sceneId) => setIsolatedSceneId((curr) => (curr === sceneId ? null : sceneId))}
+                onReorderScenes={sceneHandlers.reorder}
+                onAddScene={sceneHandlers.add}
+                onRenameScene={sceneHandlers.rename}
+                onDeleteScene={sceneHandlers.remove}
+              />
+            )}
 
-            <SuggestionsDrawer
-              isOpen={suggestionsOpen}
-              isAnyDrawerOpen={charactersOpen || suggestionsOpen}
-              onClose={() => setSuggestionsOpen(false)}
-              onOpen={() => {
-                setSuggestionsOpen(true);
-                setCharactersOpen(false);
-              }}
-              suggestions={activeStory.suggestions}
-              chapters={activeStory.chapters}
-              activeChapterId={activeChapter.id}
-              currentUser={user}
-              initialQuote={activeSuggestionQuote}
-              initialLineIdx={activeSuggestionLineIdx}
-              initialStartIndex={activeSuggestionRange?.start}
-              initialEndIndex={activeSuggestionRange?.end}
-              onClearInitialQuote={() => {
-                setActiveSuggestionQuote('');
-                setActiveSuggestionLineIdx(undefined);
-                setActiveSuggestionRange(null);
-              }}
-              onAddSuggestion={handleAddSuggestion}
-              onToggleStatus={handleToggleSuggestion}
-              onDeleteSuggestion={handleDeleteSuggestion}
-              focusedId={focusedSuggestionId}
-              onAnnounceSuggestions={() => setAnnounceModalOpen(true)}
-            />
+            {rightDrawer === 'characters' && (
+              <CharactersDrawer
+                onClose={() => setRightDrawer(null)}
+                characters={activeStory.characters}
+                currentUserName={user.displayName || 'Writer'}
+                notes={activeStory.notes || ''}
+                onUpdateNotes={handleUpdateNotes}
+                onAddCharacter={handleAddCharacter}
+                onUpdateCharacter={handleUpdateCharacter}
+                onDeleteCharacter={handleDeleteCharacter}
+              />
+            )}
+
+            {rightDrawer === 'comments' && (
+              <SuggestionsDrawer
+                onClose={() => {
+                  setRightDrawer(null);
+                  setCommentDraft(null);
+                  setFocusedSuggestionId(null);
+                }}
+                suggestions={activeStory.suggestions}
+                chapters={activeStory.chapters}
+                activeChapterId={activeChapter.id}
+                currentUser={user}
+                draft={commentDraft}
+                onClearDraft={() => setCommentDraft(null)}
+                onAddSuggestion={handleAddSuggestion}
+                onReply={handleReplyToSuggestion}
+                onToggleStatus={handleToggleSuggestion}
+                onDeleteSuggestion={handleDeleteSuggestion}
+                onJumpToComment={handleJumpToComment}
+                detachedIds={detachedCommentIds}
+                focusedId={focusedSuggestionId}
+                onAnnounceSuggestions={() => setAnnounceModalOpen(true)}
+              />
+            )}
+
+            {!rightDrawer && !splitPlaytestOpen && (
+              <DrawerEdgeTabs
+                tabs={[
+                  { id: 'scenes', label: 'Scenes', count: chapterScenes.length, icon: ListTree, tone: 'emerald', onOpen: () => openDrawer('scenes') },
+                  { id: 'characters', label: 'Characters', count: activeStory.characters.length, icon: Users, tone: 'amber', onOpen: () => openDrawer('characters') },
+                  {
+                    id: 'comments',
+                    label: 'Comments',
+                    count: activeStory.suggestions.filter((s) => s.status === 'open').length,
+                    icon: MessageSquarePlus,
+                    tone: 'sky',
+                    onOpen: () => openDrawer('comments'),
+                  },
+                ]}
+              />
+            )}
           </div>
         ) : (
           <div className="flex-1 flex items-center justify-center text-sm text-[#5f6368]">
@@ -1629,12 +1923,6 @@ Continue your story...
         versions={versions}
         currentChapters={activeStory?.chapters || []}
         onRollback={handleRollbackVersion}
-      />
-
-      <SyncConflictModal
-        remoteStory={remoteConflictStory}
-        onSyncNow={handleSyncRemoteStory}
-        onKeepLocal={() => setRemoteConflictStory(null)}
       />
 
       {activeStory && (
@@ -1686,30 +1974,14 @@ Continue your story...
         onSelectChapter={(chapterId) => setActiveChapterId(chapterId)}
         onJumpToKnot={handleJumpToKnot}
         onNewStory={() => handleCreateStory()}
-        onNewChapter={() => {
-          if (!activeStory) return;
-          const now = Date.now();
-          const newChap: Chapter = {
-            id: `chap_${now}`,
-            title: `Chapter ${activeStory.chapters.length + 1}`,
-            order: activeStory.chapters.length,
-            updatedAt: now,
-            updatedBy: user.displayName || 'Writer',
-            content: '=== new_scene ===\nWrite your new chapter here...\n-> END',
-          };
-          updateStoryInState((s) => ({
-            ...s,
-            chapters: [...s.chapters, newChap],
-          }));
-          setActiveChapterId(newChap.id);
-        }}
+        onNewChapter={() => addChapter('=== new_scene ===\nWrite your new chapter here...\n-> END')}
         onSaveAndSync={() => handleSaveAndSync('edited')}
         onOpenFindReplace={() => setFindOpen(true)}
         onOpenPlaytest={() => setPlaytestOpen(true)}
         onOpenFlowchart={() => setFlowchartOpen(true)}
-        onOpenHistory={() => setHistoryOpen(true)}
-        onOpenCharacters={() => setCharactersOpen(true)}
-        onOpenSuggestions={() => setSuggestionsOpen(true)}
+        onOpenHistory={() => void handleOpenHistory()}
+        onOpenCharacters={() => openDrawer('characters')}
+        onOpenSuggestions={() => openDrawer('comments')}
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenShortcuts={() => setShortcutsOpen(true)}
         onToggleFullscreen={toggleFullscreen}
@@ -1729,7 +2001,7 @@ Continue your story...
           onConfirm={async () => {
             setPublishModalOpen(false);
             const action =
-              activeStory.revision === 1 && activeDraftDirty ? 'uploaded' : 'edited';
+              activeStory.revision === 1 ? 'uploaded' : 'edited';
             await handleSaveAndSync(action);
           }}
           variant="publish"

@@ -16,8 +16,8 @@
    - Organize stories into chapters, reorder/add/delete chapters, write narrative prose or Ink-inspired branching scripts (`=== knot ===`, `* [Choice] -> knot`), and playtest live in the **Interactive Playtest Modal**.
 5. **Slide-Over Character & User Suggestions Drawers**:
    - Smooth animated drawers on the right side of every story for managing **Characters** (archetypes, traits, bios) and **User Suggestions** (task-like review queue with Open / Resolved states).
-6. **Firebase Sync & Collaborative Conflict Prompt**:
-   - Listens to Firestore updates in real time. When Person A uploads or edits a story, Person B is prompted with a **Sync Story Changes** dialog to review and pull the latest changes cleanly before overwriting.
+6. **Autosave & Conflict-Free Firebase Sync**:
+   - Every change autosaves; there is no "pull changes" dialog. Story metadata, chapters, characters and comments are stored as per-item maps, so each edit writes only the field it touched and concurrent edits by different people never overwrite each other.
 7. **Discord Webhook Notifications**:
    - Automatically dispatches formatted Discord embed notifications whenever a story is uploaded or edited (`"Person A uploaded/edited [Story] at [Timestamp]"`).
 8. **1-Week (7-Day) Version History & Rollback**:
@@ -27,9 +27,38 @@
 10. **Custom API & Settings Studio**:
     - Configure Firebase credentials, Discord Webhooks, Custom AI/External API endpoints, typography (Sans, Serif, Mono), font size, and story card accents directly inside Settings.
 11. **Realtime Chapter Collaboration**:
-     - Active chapters use Yjs updates relayed through Firebase Realtime Database.
-     - Firestore stores durable chapter snapshots and Realtime Database handles presence and live cursor state.
-     - Collaborators are shown as live presence avatars in the top workspace bar.
+     - The open chapter is a Yjs document synced through Firebase Realtime Database: live text, carets, pointers and presence avatars (click an avatar to follow that person to their chapter).
+     - Comments are anchored with Yjs relative positions, so highlights follow the quoted text while others edit. Threads support replies and resolve/reopen.
+     - The Sheet view is a paragraph block editor: click anywhere to place the caret, Enter splits, Backspace/Delete merge, arrows move between paragraphs, `/` inserts Ink blocks, `@` mentions characters.
+12. **Scenes, Characters & Comments drawers**: one consistent right-hand panel family (edge tabs on the right). Scenes can be added, renamed (diverts update too), reordered by drag, focused, or deleted.
+
+---
+
+## Sync architecture & free-tier budget
+
+| Data | Where | When it's written |
+|---|---|---|
+| Live chapter text | RTDB `collaboration/{story}/{chapter}` | Edits batched every ~50 ms. The update log is compacted into one `state` snapshot when it grows, so opening a chapter downloads one small snapshot, not its whole history. |
+| Plain-text chapter copy | Firestore `stories/{id}` | At most once per autosave interval (Settings, default 30 s) while typing, plus on chapter switch, tab hide and Save/Publish. |
+| Title, comments, characters, notes | Firestore `stories/{id}` (field patches) | Coalesced: a burst of edits becomes one write ~1.5 s later. Comments and characters are sent immediately. |
+| Presence | RTDB `presence/{story}` | Throttled partial updates (100–150 ms) and a 25 s heartbeat. `onDisconnect` is registered once. |
+| Version history | Firestore `servers/{guild}/versions` | One write per Publish. History is read only when the History dialog opens; expired versions are purged at most once a day. |
+
+Firestore uses an IndexedDB cache, so reloading the page doesn't re-read every story.
+
+### Deploying security rules
+
+The realtime sync writes `state` and `lock` nodes, which need the current `database.rules.json`:
+
+```bash
+firebase deploy --only database,firestore:rules
+```
+
+Until the new rules are deployed the app still works, but it falls back to the old behavior (no log compaction).
+
+### Local multi-user testing
+
+Set `VITE_ENABLE_TEST_AUTH=true` in your local `.env` to show the **Test sign-in** button (requires Anonymous auth enabled in Firebase). Open the app in two different browsers, or one normal and one private window, to collaborate with yourself. Never enable this in production.
 
 ---
 

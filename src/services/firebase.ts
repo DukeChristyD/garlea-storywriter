@@ -1,12 +1,16 @@
 import { initializeApp, getApps, FirebaseApp } from 'firebase/app';
 import {
   getAuth,
+  signInAnonymously,
   signOut as firebaseSignOut,
   onAuthStateChanged,
   Auth,
 } from 'firebase/auth';
 import {
   getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   Firestore,
 } from 'firebase/firestore';
 import {
@@ -53,7 +57,17 @@ export async function initFirebase(customConfig?: FirebaseCustomConfig): Promise
   try {
     appInstance = getApps().length ? getApps()[0] : initializeApp(cfg);
     authInstance = getAuth(appInstance);
-    dbInstance = getFirestore(appInstance);
+    if (!dbInstance) {
+      try {
+        // IndexedDB cache: on reload, listeners resume and Firestore only bills reads for
+        // documents that changed, instead of re-reading every story.
+        dbInstance = initializeFirestore(appInstance, {
+          localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
+        });
+      } catch {
+        dbInstance = getFirestore(appInstance);
+      }
+    }
     realtimeDbInstance = cfg.databaseURL ? getDatabase(appInstance, cfg.databaseURL) : getDatabase(appInstance);
     return { auth: authInstance, db: dbInstance, realtimeDb: realtimeDbInstance };
   } catch (err) {
@@ -65,7 +79,6 @@ export async function initFirebase(customConfig?: FirebaseCustomConfig): Promise
 export async function signInAnonymouslyWithFirebase() {
   if (!authInstance) await initFirebase();
   if (!authInstance) throw new Error('Firebase is not configured. Check the VITE_FIREBASE_* environment variables.');
-  const { signInAnonymously } = await import('firebase/auth');
   return signInAnonymously(authInstance);
 }
 

@@ -2,14 +2,21 @@
   "rules": {
     "collaboration": {
       "$storyId": {
+        ".write": "auth != null && !newData.exists()",
         "$chapterId": {
           ".read": "auth != null",
+          ".write": "auth != null",
+          "state": { ".validate": "newData.isString()" },
+          "stateAt": { ".validate": "newData.isNumber()" },
+          "lock": {
+            ".validate": "newData.hasChildren(['s', 'until']) && newData.child('until').isNumber()"
+          },
           "updates": {
-            ".write": "auth != null",
             "$updateId": {
-              ".validate": "newData.hasChildren(['update', 'timestamp'])"
+              ".validate": "newData.hasChildren(['update', 'timestamp']) && newData.child('update').isString()"
             }
-          }
+          },
+          "$other": { ".validate": false }
         }
       }
     },
@@ -17,7 +24,7 @@
       "$storyId": {
         ".read": "auth != null",
         "$sessionId": {
-          ".write": "auth != null"
+          ".write": "auth != null && (!newData.exists() || newData.child('uid').val() === auth.uid)"
         }
       }
     }

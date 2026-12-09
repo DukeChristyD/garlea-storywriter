@@ -192,6 +192,52 @@ export function reorderScenesInText(
   return next.map((s) => s.rawText).join('\n');
 }
 
+/** Normalizes free text into an Ink-safe knot name. */
+export function toKnotName(value: string): string {
+  return value.trim().replace(/\s+/g, '_').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 60);
+}
+
+/** Picks `base`, `base_2`, … so the new knot name doesn't collide with existing scenes. */
+export function uniqueSceneName(rawText: string, base = 'scene'): string {
+  const taken = new Set(parseChapterScenes(rawText).map((s) => s.name));
+  if (!taken.has(base)) return base;
+  let n = 2;
+  while (taken.has(`${base}_${n}`)) n += 1;
+  return `${base}_${n}`;
+}
+
+/** Appends a new scene at the end of the chapter. Returns the text and the header's line index. */
+export function appendScene(rawText: string, name: string): { text: string; headerLineIdx: number } {
+  const trimmed = rawText.replace(/\s+$/, '');
+  const prefix = trimmed ? `${trimmed}\n\n` : '';
+  const text = `${prefix}=== ${name} ===\n`;
+  return { text, headerLineIdx: text.split('\n').length - 2 };
+}
+
+/** Renames a knot header and every divert that targets it. */
+export function renameSceneInText(rawText: string, oldName: string, newName: string): string {
+  if (!newName || oldName === newName) return rawText;
+  const escaped = oldName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return rawText
+    .split('\n')
+    .map((line) => {
+      const header = line.trim().match(/^(={2,})\s*(.+?)\s*(=*)$/);
+      if (header && header[2].trim() === oldName) return line.replace(header[2], newName);
+      return line.replace(new RegExp(`->\\s*${escaped}(?![a-zA-Z0-9_-])`, 'g'), `-> ${newName}`);
+    })
+    .join('\n');
+}
+
+/** Removes a whole scene block (header + body). */
+export function removeSceneFromText(rawText: string, sceneIndex: number): string {
+  const scenes = parseChapterScenes(rawText);
+  const target = scenes[sceneIndex];
+  if (!target) return rawText;
+  const lines = rawText.split('\n');
+  lines.splice(target.startLineIdx, target.endLineIdx - target.startLineIdx + 1);
+  return lines.join('\n');
+}
+
 /**
  * Splits the chapter at `lineIdx` by inserting a new `=== scene_name ===` header.
  */

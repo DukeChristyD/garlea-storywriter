@@ -51,12 +51,23 @@ export interface CharacterProfile {
   bio: string;
   accentColor: StoryAccentColor;
   createdBy: string;
+  createdAt?: number;
   updatedAt: number;
+}
+
+export interface CommentReply {
+  id: string;
+  authorName: string;
+  authorUid?: string;
+  authorPhoto?: string;
+  text: string;
+  createdAt: number;
 }
 
 export interface StorySuggestion {
   id: string;
   authorName: string;
+  authorUid?: string;
   authorPhoto?: string;
   chapterId?: string;
   chapterTitle?: string;
@@ -65,9 +76,15 @@ export interface StorySuggestion {
   createdAt: number;
   selectedText?: string;
   lineIdx?: number;
-  // Absolute character offsets in the chapter source, used to anchor this comment exactly.
+  // Absolute character offsets at creation time. Fallback when the Yjs anchors can't resolve.
   startIndex?: number;
   endIndex?: number;
+  // Base64 Yjs relative positions; these follow the quoted text through concurrent edits.
+  anchorStart?: string;
+  anchorEnd?: string;
+  replies?: CommentReply[];
+  resolvedBy?: string;
+  resolvedAt?: number;
 }
 
 export interface StoryVersion {
@@ -95,6 +112,8 @@ export interface Story {
   chapters: Chapter[];
   characters: CharacterProfile[];
   suggestions: StorySuggestion[];
+  /** Shared lore / world-building notes (Story Bible tab). */
+  notes?: string;
   createdAt: number;
   createdBy: {
     uid: string;
